@@ -62,6 +62,15 @@ func (q *Queries) CountBills(ctx context.Context, householdID pgtype.UUID) (int6
 	return count, err
 }
 
+const countDeletionCodeAttempt = `-- name: CountDeletionCodeAttempt :exec
+UPDATE deletion_codes SET attempts = attempts + 1 WHERE user_id = $1
+`
+
+func (q *Queries) CountDeletionCodeAttempt(ctx context.Context, userID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, countDeletionCodeAttempt, userID)
+	return err
+}
+
 const createHousehold = `-- name: CreateHousehold :one
 INSERT INTO households DEFAULT VALUES RETURNING id
 `
@@ -150,6 +159,15 @@ func (q *Queries) DeleteBill(ctx context.Context, arg DeleteBillParams) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteDeletionCode = `-- name: DeleteDeletionCode :exec
+DELETE FROM deletion_codes WHERE user_id = $1
+`
+
+func (q *Queries) DeleteDeletionCode(ctx context.Context, userID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteDeletionCode, userID)
+	return err
 }
 
 const deleteHousehold = `-- name: DeleteHousehold :exec
@@ -295,6 +313,40 @@ func (q *Queries) GetCredentials(ctx context.Context, id pgtype.UUID) (GetCreden
 	return i, err
 }
 
+const getDeletionCodeForUpdate = `-- name: GetDeletionCodeForUpdate :one
+SELECT code_hash, expires_at, attempts, sent_at FROM deletion_codes WHERE user_id = $1 FOR UPDATE
+`
+
+type GetDeletionCodeForUpdateRow struct {
+	CodeHash  []byte
+	ExpiresAt pgtype.Timestamptz
+	Attempts  int32
+	SentAt    pgtype.Timestamptz
+}
+
+func (q *Queries) GetDeletionCodeForUpdate(ctx context.Context, userID pgtype.UUID) (GetDeletionCodeForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, getDeletionCodeForUpdate, userID)
+	var i GetDeletionCodeForUpdateRow
+	err := row.Scan(
+		&i.CodeHash,
+		&i.ExpiresAt,
+		&i.Attempts,
+		&i.SentAt,
+	)
+	return i, err
+}
+
+const getDeletionCodeSentAt = `-- name: GetDeletionCodeSentAt :one
+SELECT sent_at FROM deletion_codes WHERE user_id = $1
+`
+
+func (q *Queries) GetDeletionCodeSentAt(ctx context.Context, userID pgtype.UUID) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getDeletionCodeSentAt, userID)
+	var sent_at pgtype.Timestamptz
+	err := row.Scan(&sent_at)
+	return sent_at, err
+}
+
 const getMemberByUser = `-- name: GetMemberByUser :one
 SELECT m.household_id, m.slot, h.setup_complete
 FROM members m JOIN households h ON h.id = m.household_id
@@ -422,6 +474,17 @@ func (q *Queries) GetUserByIdentity(ctx context.Context, arg GetUserByIdentityPa
 	var i GetUserByIdentityRow
 	err := row.Scan(&i.ID, &i.Email)
 	return i, err
+}
+
+const getUserEmail = `-- name: GetUserEmail :one
+SELECT email FROM users WHERE id = $1
+`
+
+func (q *Queries) GetUserEmail(ctx context.Context, id pgtype.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getUserEmail, id)
+	var email string
+	err := row.Scan(&email)
+	return email, err
 }
 
 const hasOpenSeat = `-- name: HasOpenSeat :one
@@ -786,6 +849,22 @@ type ReleaseSeatParams struct {
 
 func (q *Queries) ReleaseSeat(ctx context.Context, arg ReleaseSeatParams) error {
 	_, err := q.db.Exec(ctx, releaseSeat, arg.HouseholdID, arg.Slot)
+	return err
+}
+
+const saveDeletionCode = `-- name: SaveDeletionCode :exec
+INSERT INTO deletion_codes (user_id, code_hash, expires_at) VALUES ($1, $2, $3)
+ON CONFLICT (user_id) DO UPDATE SET code_hash = EXCLUDED.code_hash, expires_at = EXCLUDED.expires_at, attempts = 0, sent_at = now()
+`
+
+type SaveDeletionCodeParams struct {
+	UserID    pgtype.UUID
+	CodeHash  []byte
+	ExpiresAt pgtype.Timestamptz
+}
+
+func (q *Queries) SaveDeletionCode(ctx context.Context, arg SaveDeletionCodeParams) error {
+	_, err := q.db.Exec(ctx, saveDeletionCode, arg.UserID, arg.CodeHash, arg.ExpiresAt)
 	return err
 }
 

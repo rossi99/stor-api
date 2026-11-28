@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -29,6 +30,7 @@ type fakeProvider struct {
 	t   *testing.T
 	srv *httptest.Server
 
+	mail    *captureMailer
 	mu      sync.Mutex
 	key     *rsa.PrivateKey
 	kid     string
@@ -246,9 +248,29 @@ func setupProviders(t *testing.T) (client, *pgxpool.Pool, *fakeProvider) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.mail = &captureMailer{}
 	c, pool := setupWith(t, Config{GoogleClientID: "google-client", AppleBundleID: "com.stor.app", AppleTeamID: "TEAM", AppleKeyID: "KEY",
-		AppleKey: key, googleKeysURL: f.srv.URL + "/auth/keys", appleURL: f.srv.URL})
+		AppleKey: key, googleKeysURL: f.srv.URL + "/auth/keys", appleURL: f.srv.URL, mailer: f.mail})
 	return c, pool, f
+}
+
+// captureMailer remembers the last emailed code and who it went to.
+type captureMailer struct {
+	mu          sync.Mutex
+	email, code string
+}
+
+func (m *captureMailer) sendDeletionCode(_ context.Context, _ pgtype.UUID, email, code string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.email, m.code = email, code
+	return nil
+}
+
+func (m *captureMailer) last() (email, code string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.email, m.code
 }
 
 func provider(name, token string) map[string]string {
@@ -286,27 +308,4 @@ func TestProviderSignIn(t *testing.T) {
 	c.expect(400, "POST", "/auth/provider", "", provider("facebook", ana))
 	c.expect(401, "POST", "/auth/provider", "", provider("apple", ana))
 	c.expect(401, "POST", "/auth/provider", "", provider("google", "not.a.token"))
-}
-
-func TestDeleteProviderAccount(t *testing.T) {
-	c, pool, f := setupProviders(t)
-	token := c.expect(201, "POST", "/auth/provider", "", provider("apple", f.token(appleClaims("a-1", "x1@privaterelay.appleid.com"))))["token"].(string)
-
-	stale := with(appleClaims("a-1", "x1@privaterelay.appleid.com"), "iat", time.Now().Add(-10*time.Minute).Unix())
-	c.expect(401, "DELETE", "/auth/account", token, map[string]string{"idToken": f.token(stale)})
-	c.expect(401, "DELETE", "/auth/account", token, map[string]string{"idToken": f.token(appleClaims("a-2", "x2@privaterelay.appleid.com"))})
-	c.expect(401, "DELETE", "/auth/account", token, map[string]string{"password": "password-1"})
-
-	fresh := f.token(appleClaims("a-1", "x1@privaterelay.appleid.com"))
-	c.expect(204, "DELETE", "/auth/account", token, map[string]string{"idToken": fresh, "authorizationCode": "code-1"})
-	c.expect(401, "GET", "/household", token, nil)
-	var users int
-	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM users`).Scan(&users); err != nil || users != 0 {
-		t.Fatalf("users left = %d (%v)", users, err)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.revoked) != 1 || f.revoked[0] != "refresh-for-code-1" {
-		t.Fatalf("revoked = %v", f.revoked)
-	}
 }

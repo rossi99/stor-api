@@ -175,8 +175,27 @@ INSERT INTO transfer_ticks (household_id, month, key) VALUES ($1, $2, $3) ON CON
 -- name: UntickTransfer :exec
 DELETE FROM transfer_ticks WHERE household_id = $1 AND month = $2 AND key = $3;
 
+-- name: GetUserEmail :one
+SELECT email FROM users WHERE id = $1;
+
 -- name: GetCredentials :one
 SELECT u.password_hash, i.provider, i.subject FROM users u LEFT JOIN identities i ON i.user_id = u.id WHERE u.id = $1;
+
+-- name: SaveDeletionCode :exec
+INSERT INTO deletion_codes (user_id, code_hash, expires_at) VALUES ($1, $2, $3)
+ON CONFLICT (user_id) DO UPDATE SET code_hash = EXCLUDED.code_hash, expires_at = EXCLUDED.expires_at, attempts = 0, sent_at = now();
+
+-- name: GetDeletionCodeForUpdate :one
+SELECT code_hash, expires_at, attempts, sent_at FROM deletion_codes WHERE user_id = $1 FOR UPDATE;
+
+-- name: GetDeletionCodeSentAt :one
+SELECT sent_at FROM deletion_codes WHERE user_id = $1;
+
+-- name: CountDeletionCodeAttempt :exec
+UPDATE deletion_codes SET attempts = attempts + 1 WHERE user_id = $1;
+
+-- name: DeleteDeletionCode :exec
+DELETE FROM deletion_codes WHERE user_id = $1;
 
 -- name: DeleteUser :exec
 DELETE FROM users WHERE id = $1;

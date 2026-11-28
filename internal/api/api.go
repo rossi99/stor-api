@@ -34,6 +34,7 @@ type Server struct {
 	// providers verifies Apple and Google ID tokens, keyed by provider; one not configured is absent.
 	providers map[string]*verifier
 	apple     *appleRevoker
+	mail      mailer
 }
 
 // Config turns on Apple and Google sign-in; Apple deletions also revoke the grant when AppleKey is set.
@@ -41,13 +42,17 @@ type Config struct {
 	GoogleClientID                         string
 	AppleBundleID, AppleTeamID, AppleKeyID string
 	AppleKey                               *ecdsa.PrivateKey
-	// Tests point these at a fake provider.
+	// Tests point these at a fake provider and capture emailed codes.
 	googleKeysURL, appleURL string
+	mailer                  mailer
 }
 
 func New(pool *pgxpool.Pool, cfg Config) http.Handler {
 	s := &Server{pool: pool, q: store.New(pool), attempts: newLimiter(20, 3*time.Second), joins: newLimiter(5, 10*time.Minute),
-		providers: map[string]*verifier{}}
+		providers: map[string]*verifier{}, mail: logMailer{}}
+	if cfg.mailer != nil {
+		s.mail = cfg.mailer
+	}
 	client := &http.Client{Timeout: 10 * time.Second}
 	if cfg.GoogleClientID != "" {
 		s.providers["google"] = &verifier{keysURL: cmp.Or(cfg.googleKeysURL, "https://www.googleapis.com/oauth2/v3/certs"),
@@ -66,6 +71,7 @@ func New(pool *pgxpool.Pool, cfg Config) http.Handler {
 	mux.HandleFunc("POST /auth/sign-in", s.limited(s.signIn))
 	mux.HandleFunc("POST /auth/provider", s.limited(s.providerSignIn))
 	mux.HandleFunc("POST /auth/email", s.limited(s.lookUpEmail))
+	mux.HandleFunc("POST /auth/account/code", s.limited(s.authed(s.requestDeletionCode)))
 	mux.HandleFunc("DELETE /auth/account", s.limited(s.authed(s.deleteAccount)))
 	mux.HandleFunc("POST /auth/sign-out", s.signOut)
 	mux.HandleFunc("GET /auth/session", s.session)
@@ -372,13 +378,12 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, authSession{Email: u.Email, HasCompletedSetup: u.SetupComplete, Method: u.Method})
 }
 
-// deleteAccount removes the signed-in user after re-checking their password, or a fresh Apple or Google sign-in. Alone in the household,
+// deleteAccount removes the signed-in user after re-checking their password, or for an Apple or Google account the code emailed to them. Alone in the household,
 // the whole household goes; otherwise their personal bills, spending, name and pay go and the seat reopens.
 func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request, v viewer) {
 	var body struct {
-		Password          string `json:"password"`
-		IDToken           string `json:"idToken"`
-		AuthorizationCode string `json:"authorizationCode"`
+		Password string `json:"password"`
+		Code     string `json:"code"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -393,11 +398,12 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request, v viewer)
 		return
 	}
 	if !creds.PasswordHash.Valid {
-		id, ok := s.verifyIdentity(w, r, creds.Provider.String, body.IDToken)
-		if !ok {
+		ok, err := s.checkDeletionCode(r.Context(), v.user, body.Code)
+		if err != nil {
+			internal(w, r, err)
 			return
 		}
-		if id.subject != creds.Subject.String || time.Since(id.issuedAt) > 5*time.Minute {
+		if !ok {
 			fail(w, http.StatusUnauthorized, "invalid credentials")
 			return
 		}
@@ -435,12 +441,6 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request, v viewer)
 	if err != nil {
 		internal(w, r, err)
 		return
-	}
-	// The account is already gone, so a failed revoke is only logged; the user can still remove Stór under their Apple ID settings.
-	if creds.Provider.String == "apple" && s.apple != nil && body.AuthorizationCode != "" {
-		if err := s.apple.revoke(context.WithoutCancel(r.Context()), body.AuthorizationCode); err != nil {
-			slog.Error("apple revoke failed", "err", err)
-		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
