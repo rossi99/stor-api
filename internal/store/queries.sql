@@ -4,6 +4,10 @@ INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id;
 -- name: GetUserByEmail :one
 SELECT id, password_hash FROM users WHERE email = $1;
 
+-- name: GetSignInMethod :one
+SELECT coalesce(i.provider, 'password')::text AS method
+FROM users u LEFT JOIN identities i ON i.user_id = u.id WHERE u.email = $1;
+
 -- name: CreateIdentity :exec
 INSERT INTO identities (provider, subject, user_id) VALUES ($1, $2, $3);
 

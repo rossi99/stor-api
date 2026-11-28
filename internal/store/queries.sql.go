@@ -364,6 +364,18 @@ func (q *Queries) GetSessionUser(ctx context.Context, tokenHash []byte) (GetSess
 	return i, err
 }
 
+const getSignInMethod = `-- name: GetSignInMethod :one
+SELECT coalesce(i.provider, 'password')::text AS method
+FROM users u LEFT JOIN identities i ON i.user_id = u.id WHERE u.email = $1
+`
+
+func (q *Queries) GetSignInMethod(ctx context.Context, email string) (string, error) {
+	row := q.db.QueryRow(ctx, getSignInMethod, email)
+	var method string
+	err := row.Scan(&method)
+	return method, err
+}
+
 const getTopUpDay = `-- name: GetTopUpDay :one
 SELECT top_up_day FROM households WHERE id = $1
 `

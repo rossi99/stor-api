@@ -332,3 +332,16 @@ func TestHouseholdSize(t *testing.T) {
 	c.expect(400, "POST", "/transactions", solo, txn("t-partner", "partner", -1))
 	c.expect(204, "PUT", "/household/size", solo, map[string]int{"size": 2})
 }
+
+func TestLookUpEmailSaysHowAnAccountSignsIn(t *testing.T) {
+	c, _, f := setupProviders(t)
+	signUp(c, "ana@example.com")
+	c.expect(201, "POST", "/auth/provider", "", provider("google", f.token(googleClaims("g-1", "sam@example.com"))))
+
+	for email, want := range map[string]string{"ANA@example.com ": "password", "sam@example.com": "google", "new@example.com": "none"} {
+		if got := c.expect(200, "POST", "/auth/email", "", map[string]string{"email": email})["method"]; got != want {
+			t.Errorf("%q: method = %v, want %s", email, got, want)
+		}
+	}
+	c.expect(400, "POST", "/auth/email", "", map[string]string{"email": "not-an-email"})
+}

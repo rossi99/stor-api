@@ -65,6 +65,7 @@ func New(pool *pgxpool.Pool, cfg Config) http.Handler {
 	mux.HandleFunc("POST /auth/sign-up", s.limited(s.signUp))
 	mux.HandleFunc("POST /auth/sign-in", s.limited(s.signIn))
 	mux.HandleFunc("POST /auth/provider", s.limited(s.providerSignIn))
+	mux.HandleFunc("POST /auth/email", s.limited(s.lookUpEmail))
 	mux.HandleFunc("DELETE /auth/account", s.limited(s.authed(s.deleteAccount)))
 	mux.HandleFunc("POST /auth/sign-out", s.signOut)
 	mux.HandleFunc("GET /auth/session", s.session)
@@ -148,6 +149,27 @@ func (c *credentials) normalise() bool {
 	c.Email = strings.ToLower(strings.TrimSpace(c.Email))
 	return len(c.Email) <= 254 && strings.Count(c.Email, "@") == 1 &&
 		!strings.HasPrefix(c.Email, "@") && !strings.HasSuffix(c.Email, "@")
+}
+
+// lookUpEmail tells the app whether to ask for a password or a new one, or to send the user to Apple or Google.
+// It reveals only what sign-up's 409 already does, plus the sign-in method.
+func (s *Server) lookUpEmail(w http.ResponseWriter, r *http.Request) {
+	var c credentials
+	if !decode(w, r, &c) {
+		return
+	}
+	if !c.normalise() {
+		fail(w, http.StatusBadRequest, "invalid email")
+		return
+	}
+	method, err := s.q.GetSignInMethod(r.Context(), c.Email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		method = "none"
+	} else if err != nil {
+		internal(w, r, err)
+		return
+	}
+	reply(w, http.StatusOK, map[string]string{"method": method})
 }
 
 func (s *Server) signUp(w http.ResponseWriter, r *http.Request) {
