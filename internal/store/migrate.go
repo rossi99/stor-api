@@ -26,9 +26,23 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 
 // MigrateOnly applies just the named migrations, for restoring data that is older than the current schema.
 func MigrateOnly(ctx context.Context, pool *pgxpool.Pool, names []string) error {
-	if _, err := pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
-		version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
+	var ready bool
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('schema_migrations') IS NOT NULL`).Scan(&ready); err != nil {
 		return err
+	}
+	if !ready {
+		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			// IF NOT EXISTS alone still fails when two processes create the table at once.
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(7210001)`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+				version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`)
+			return err
+		})
+		if err != nil {
+			return err
+		}
 	}
 	// One query settles the usual case, since a hosted process starts often and rarely has anything to apply.
 	rows, _ := pool.Query(ctx, `SELECT version FROM schema_migrations`)

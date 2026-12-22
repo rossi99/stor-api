@@ -1,0 +1,17 @@
+name: Backup check
+
+# Fails, and so emails, when the live API has gone two nights without a backup.
+# GitHub turns schedules off after 60 days without a commit; turn it back on under Actions.
+on:
+  schedule:
+    - cron: "17 8 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: curl --fail-with-body --silent --show-error --retry 3 --max-time 30 https://stor-api-nine.vercel.app/healthz/backup

@@ -1,6 +1,6 @@
 # Hosting
 
-The API runs on Vercel (Hobby plan, London) and its data is in Neon Postgres (Free plan, London). Neither has a card on file, so neither can charge: past a limit they pause. Terms checked 22 December 2026.
+The API is at https://stor-api-nine.vercel.app. It runs on Vercel (Hobby plan, London) and its data is in Neon Postgres (Free plan, London). Neither has a card on file, so neither can charge: past a limit they pause. Terms checked 22 December 2026.
 
 | | Free allowance | What happens at the limit |
 |---|---|---|
@@ -33,7 +33,7 @@ Never set `LOG_MAIL` here: it writes deletion codes to the log.
 
 - Neon can rewind the last 6 hours.
 - Every night between 03:00 and 04:00 UTC, `/internal/upkeep` saves a copy of the data to the private Blob store, where it is deleted after 30 days. Someone who deletes their account stays in those copies until then.
-- `/healthz/backup` answers 503 when there has been no backup for 50 hours.
+- `/healthz/backup` answers 503 when there has been no backup for 50 hours. A daily GitHub check (`backup.yml`) fails when it does.
 
 To restore, download the newest file under `backups/` in the Vercel dashboard, make an empty Neon database, then:
 

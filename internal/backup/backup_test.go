@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -62,6 +63,19 @@ func contents(t *testing.T, pool *pgxpool.Pool, table string) string {
 		t.Fatal(err)
 	}
 	return out
+}
+
+func TestProcessesCanStartTogetherOnAnEmptyDatabase(t *testing.T) {
+	pool := database(t, "stor_backup_to")
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if err := store.Migrate(context.Background(), pool); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func TestBackupRestoresEveryKeptTable(t *testing.T) {
