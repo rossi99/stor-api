@@ -78,13 +78,15 @@ func New(pool *pgxpool.Pool, cfg Config) http.Handler {
 	mux.HandleFunc("GET /household", s.authed(s.household))
 	mux.HandleFunc("POST /transactions", s.authed(s.addTransaction))
 	mux.HandleFunc("PUT /household/contributions", s.authed(s.setContributions))
+	mux.HandleFunc("POST /goals", s.authed(s.createGoal))
 	mux.HandleFunc("PUT /goals/{id}/monthly", s.authed(s.setGoalMonthly))
+	mux.HandleFunc("PUT /ledgers/{ledger}/envelopes", s.authed(s.setEnvelope))
 	mux.HandleFunc("PUT /household/linked-accounts", s.authed(s.setLinkedAccounts))
 	mux.HandleFunc("PUT /household/top-up-day", s.authed(s.setTopUpDay))
-	mux.HandleFunc("PUT /household/size", s.authed(s.setHouseholdSize))
+	mux.HandleFunc("PUT /household/size", s.authed(ownerOnly(s.setHouseholdSize)))
 	mux.HandleFunc("POST /household/setup-complete", s.authed(s.completeSetup))
 	mux.HandleFunc("PUT /household/members", s.authed(s.setMembers))
-	mux.HandleFunc("POST /household/invites", s.authed(s.createInvite))
+	mux.HandleFunc("POST /household/invites", s.authed(ownerOnly(s.createInvite)))
 	mux.HandleFunc("POST /household/join", s.limited(s.authed(s.joinHousehold)))
 	mux.HandleFunc("PUT /household/budget", s.authed(s.setBudget))
 	mux.HandleFunc("PUT /bills/{id}", s.authed(s.putBill))
@@ -96,12 +98,13 @@ func New(pool *pgxpool.Pool, cfg Config) http.Handler {
 
 const maxMembers = 4
 
-// viewer is the signed-in member; slot is their absolute ledger slot (1 to size).
+// viewer is the signed-in member; slot is their absolute ledger slot (1 to size), and owner the household owner's.
 type viewer struct {
 	household pgtype.UUID
 	user      pgtype.UUID
 	slot      int16
 	size      int16
+	owner     int16
 }
 
 // The other members, in slot order, as the viewer sees them.
@@ -430,10 +433,16 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request, v viewer)
 		if err := q.DeletePersonalTransactions(ctx, store.DeletePersonalTransactionsParams{HouseholdID: v.household, Slot: v.slot}); err != nil {
 			return err
 		}
+		if err := q.DeletePersonalEnvelopes(ctx, store.DeletePersonalEnvelopesParams{HouseholdID: v.household, Slot: v.slot}); err != nil {
+			return err
+		}
 		if err := q.ForgetActorName(ctx, store.ForgetActorNameParams{HouseholdID: v.household, Slot: v.slot}); err != nil {
 			return err
 		}
 		if err := q.ReleaseSeat(ctx, store.ReleaseSeatParams{HouseholdID: v.household, Slot: v.slot}); err != nil {
+			return err
+		}
+		if err := handOver(ctx, q, v); err != nil {
 			return err
 		}
 		return q.DeleteUser(ctx, v.user)
@@ -443,6 +452,27 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request, v viewer)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handOver keeps the household working once v's seat is released. A departing owner passes on the household, their
+// unused invite stops working, and the payday checklist restarts because every transfer now goes through a new account.
+func handOver(ctx context.Context, q *store.Queries, v viewer) error {
+	thisMonth, _ := planMonth("")
+	month := pgtype.Date{Time: thisMonth, Valid: true}
+	passed, err := q.PassOnOwnership(ctx, store.PassOnOwnershipParams{HouseholdID: v.household, Slot: v.slot})
+	if err != nil {
+		return err
+	}
+	if passed == 0 {
+		// Whoever takes the seat next shouldn't find their own transfers already ticked.
+		return q.ClearTicksForKeysFrom(ctx, store.ClearTicksForKeysFromParams{
+			HouseholdID: v.household, Month: month, Keys: []string{payKey(v.slot), cashKey(v.slot)},
+		})
+	}
+	if err := q.DeleteInvite(ctx, v.household); err != nil {
+		return err
+	}
+	return q.ClearTicksFrom(ctx, store.ClearTicksFromParams{HouseholdID: v.household, Month: month})
 }
 
 func bearerHash(r *http.Request) ([]byte, bool) {
@@ -470,7 +500,18 @@ func (s *Server) authed(next func(http.ResponseWriter, *http.Request, viewer)) h
 			internal(w, r, err)
 			return
 		}
-		next(w, r, viewer{household: m.HouseholdID, user: m.UserID, slot: m.Slot, size: m.Size})
+		next(w, r, viewer{household: m.HouseholdID, user: m.UserID, slot: m.Slot, size: m.Size, owner: m.OwnerSlot})
+	}
+}
+
+// ownerOnly guards who gets into the household: a new member sees the joint bills and everyone's pay.
+func ownerOnly(next func(http.ResponseWriter, *http.Request, viewer)) func(http.ResponseWriter, *http.Request, viewer) {
+	return func(w http.ResponseWriter, r *http.Request, v viewer) {
+		if v.slot != v.owner {
+			fail(w, http.StatusForbidden, "only the household's owner can do this")
+			return
+		}
+		next(w, r, v)
 	}
 }
 
@@ -487,12 +528,12 @@ type member struct {
 }
 
 type ledgerSummary struct {
-	Ledger     string  `json:"ledger"`
-	Available  float64 `json:"available"`
-	Spent      float64 `json:"spent"`
-	Committed  float64 `json:"committed"`
-	Unbudgeted float64 `json:"unbudgeted"`
-	Envelopes  []any   `json:"envelopes"`
+	Ledger     string     `json:"ledger"`
+	Available  float64    `json:"available"`
+	Spent      float64    `json:"spent"`
+	Committed  float64    `json:"committed"`
+	Unbudgeted float64    `json:"unbudgeted"`
+	Envelopes  []envelope `json:"envelopes"`
 }
 
 type transaction struct {
@@ -518,7 +559,6 @@ type goal struct {
 	Note    string  `json:"note"`
 }
 
-// shortcut: nothing sets roles yet, so they go out as ""; add a column when an endpoint writes them.
 // averageSharedOutgoings, emergencyFund and netWorth are omitted until there is data behind them.
 type snapshot struct {
 	Name             string          `json:"name"`
@@ -560,6 +600,12 @@ func (s *Server) household(w http.ResponseWriter, r *http.Request, v viewer) {
 			Ledger: v.ledgerFor(m.Slot), Name: m.Name, Initials: initials(m.Name), NetPay: pounds(m.NetPayPence),
 			Contribution: pounds(m.ContributionPence), HasAccount: m.HasAccount,
 		}
+		switch {
+		case m.Slot == v.owner:
+			out.Role = "owner"
+		case m.HasAccount:
+			out.Role = "member"
+		}
 		if m.Slot == v.slot {
 			snap.Members = append([]member{out}, snap.Members...)
 		} else {
@@ -567,10 +613,10 @@ func (s *Server) household(w http.ResponseWriter, r *http.Request, v viewer) {
 		}
 	}
 
-	now := time.Now().UTC()
+	month, _ := planMonth("")
 	spent, err := s.q.SpentByLedger(ctx, store.SpentByLedgerParams{
 		HouseholdID: v.household,
-		Since:       pgtype.Timestamptz{Time: time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC), Valid: true},
+		Since:       pgtype.Timestamptz{Time: month, Valid: true},
 	})
 	if err != nil {
 		internal(w, r, err)
@@ -580,6 +626,11 @@ func (s *Server) household(w http.ResponseWriter, r *http.Request, v viewer) {
 	for _, row := range spent {
 		spentBySlot[row.LedgerSlot] = row.SpentPence
 	}
+	envelopes, err := s.envelopesBySlot(ctx, v, month)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
 	slots := []int16{v.slot, 0}
 	for slot := int16(1); slot <= v.size; slot++ {
 		if slot != v.slot {
@@ -587,7 +638,9 @@ func (s *Server) household(w http.ResponseWriter, r *http.Request, v viewer) {
 		}
 	}
 	for _, slot := range slots {
-		snap.Ledgers = append(snap.Ledgers, ledgerSummary{Ledger: v.ledgerFor(slot), Spent: pounds(spentBySlot[slot]), Envelopes: []any{}})
+		snap.Ledgers = append(snap.Ledgers, ledgerSummary{
+			Ledger: v.ledgerFor(slot), Spent: pounds(spentBySlot[slot]), Envelopes: append([]envelope{}, envelopes[slot]...),
+		})
 	}
 
 	txns, err := s.q.ListVisibleTransactions(ctx, store.ListVisibleTransactionsParams{HouseholdID: v.household, ViewerSlot: v.slot})

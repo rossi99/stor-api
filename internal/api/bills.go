@@ -295,16 +295,19 @@ func (s *Server) getPlan(w http.ResponseWriter, r *http.Request, v viewer) {
 		return
 	}
 
-	pays := make([]int64, len(members))
-	for i, m := range members {
-		pays[i] = m.NetPayPence
+	// A seat with no account, name or pay is nobody yet, so it gets no share of the cash.
+	var people []planMember
+	for _, m := range members {
+		if m.HasAccount || m.Name != "" || m.NetPayPence > 0 {
+			people = append(people, planMember{Slot: m.Slot, Pay: m.NetPayPence})
+		}
 	}
 	settings := budgetSettings{
 		EssentialPct: int64(settingsRow.EssentialPct), DiscretionaryPct: int64(settingsRow.DiscretionaryPct),
 		SavingPct: int64(settingsRow.SavingPct), LoanAllocation: settingsRow.LoanAllocationPence,
 	}
 	out := planJSON{
-		Month: month.Format("2006-01"), Hub: v.ledgerFor(hubSlot),
+		Month: month.Format("2006-01"), Hub: v.ledgerFor(v.owner),
 		Settings: budgetJSON{
 			EssentialPct: settings.EssentialPct, DiscretionaryPct: settings.DiscretionaryPct, SavingPct: settings.SavingPct,
 			LoanAllocation: pounds(settings.LoanAllocation),
@@ -323,7 +326,7 @@ func (s *Server) getPlan(w http.ResponseWriter, r *http.Request, v viewer) {
 			Amount: b.AmountPence, Months: b.Months, PaidFrom: b.PaidFrom,
 		}
 	}
-	p := buildPlan(pays, settings, bills, month)
+	p := buildPlan(people, v.owner, settings, bills, month)
 
 	out.Income, out.LoanRepayments, out.LoanOverpay = pounds(p.Income), pounds(p.LoanRepayments), pounds(p.LoanOverpay)
 	out.FixedInvesting, out.AddInvesting, out.BillsAndPots = pounds(p.FixedInvesting), pounds(p.AddInvesting), pounds(p.BillsAndPots)

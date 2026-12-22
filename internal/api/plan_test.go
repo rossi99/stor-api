@@ -34,8 +34,8 @@ func TestSplitStatus(t *testing.T) {
 	}
 }
 
-func budgetFixture() ([]int64, []planBill) {
-	pays := []int64{3000_00, 2000_00}
+func budgetFixture() ([]planMember, []planBill) {
+	people := []planMember{{1, 3000_00}, {2, 2000_00}}
 	bills := []planBill{
 		{ID: "rent", Name: "Rent", Group: "Home", Kind: "bill", Category: "essential", Frequency: "monthly", Amount: 1200_00},
 		{ID: "water", Name: "Water", Group: "Home", Kind: "bill", Category: "essential", Frequency: "quarterly", Amount: 120_00},
@@ -50,14 +50,14 @@ func budgetFixture() ([]int64, []planBill) {
 		{ID: "gym", Name: "Gym", Frequency: "monthly", Amount: 30_00, PaidFrom: 1},
 		{ID: "phone", Name: "Phone", Frequency: "monthly", Amount: 25_00, PaidFrom: 2},
 	}
-	return pays, bills
+	return people, bills
 }
 
 func TestPlanCapped(t *testing.T) {
-	pays, bills := budgetFixture()
+	people, bills := budgetFixture()
 	limit := int64(300_00)
 	settings := budgetSettings{EssentialPct: 50, DiscretionaryPct: 30, SavingPct: 20, LoanAllocation: 250_00, CashCap: &limit}
-	p := buildPlan(pays, settings, bills, time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC))
+	p := buildPlan(people, 1, settings, bills, time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC))
 
 	got := []int64{p.Income, p.LoanRepayments, p.LoanOverpay, p.FixedInvesting, p.BillsAndPots, p.AddInvesting, p.CashEach, p.Stays}
 	if want := []int64{5000_00, 180_00, 70_00, 100_00, 1968_33, 2331_67, 300_00, 300_00}; !reflect.DeepEqual(got, want) {
@@ -121,16 +121,16 @@ func TestPlanCapped(t *testing.T) {
 	}
 
 	limit = 2000_00
-	if p := buildPlan(pays, settings, bills, time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)); p.AddInvesting != 0 ||
+	if p := buildPlan(people, 1, settings, bills, time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)); p.AddInvesting != 0 ||
 		p.CashEach != 1465_83 || !p.Forecast[0].IsShort {
 		t.Fatalf("a cap above what is left: add. investing %d, cash %d, short %v", p.AddInvesting, p.CashEach, p.Forecast[0].IsShort)
 	}
 }
 
 func TestPlanUncappedAndOverspent(t *testing.T) {
-	pays, bills := budgetFixture()
+	people, bills := budgetFixture()
 	settings := budgetSettings{EssentialPct: 30, DiscretionaryPct: 30, SavingPct: 40}
-	p := buildPlan(pays, settings, bills, time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC))
+	p := buildPlan(people, 1, settings, bills, time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC))
 
 	// Without a cap nothing goes to add. investing, and the odd penny stays with the hub.
 	if p.LoanOverpay != 0 || p.AddInvesting != 0 || p.CashEach != 1500_83 || p.Stays != 1500_84 {
@@ -148,7 +148,7 @@ func TestPlanUncappedAndOverspent(t *testing.T) {
 
 	// Bills beyond income leave each person short, and no negative transfer goes out.
 	short := budgetSettings{EssentialPct: 50, DiscretionaryPct: 30, SavingPct: 20}
-	p = buildPlan([]int64{1000_00}, short, bills, time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC))
+	p = buildPlan([]planMember{{1, 1000_00}}, 1, short, bills, time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC))
 	if p.CashEach >= 0 || p.Stays >= 0 || p.Cash[0].Left >= 0 {
 		t.Fatalf("overspent household: cash %d, stays %d", p.CashEach, p.Stays)
 	}
@@ -161,11 +161,20 @@ func TestPlanUncappedAndOverspent(t *testing.T) {
 
 func TestPlanLoanAllocationWithoutLoans(t *testing.T) {
 	settings := budgetSettings{EssentialPct: 50, DiscretionaryPct: 30, SavingPct: 20, LoanAllocation: 300_00}
-	p := buildPlan([]int64{2000_00}, settings, nil, time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC))
+	p := buildPlan([]planMember{{1, 2000_00}}, 1, settings, nil, time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC))
 	if want := []planTransfer{{Key: "pot:Loans & debts", Kind: "pot", Group: "Loans & debts", Amount: 300_00}}; !reflect.DeepEqual(p.Transfers, want) {
 		t.Fatalf("transfers = %+v", p.Transfers)
 	}
 	if p.Split[2].Using != 300_00 || p.CashEach != 1700_00 || len(p.Biggest) != 0 {
 		t.Fatalf("saving using %d, cash %d, biggest %v", p.Split[2].Using, p.CashEach, p.Biggest)
+	}
+}
+
+func TestPlanHubNeedNotBeFirst(t *testing.T) {
+	people, _ := budgetFixture()
+	p := buildPlan(people, 2, budgetSettings{EssentialPct: 50, DiscretionaryPct: 30, SavingPct: 20}, nil, time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC))
+	want := []planTransfer{{Key: "pay:1", Kind: "payIn", Slot: 1, Amount: 3000_00}, {Key: "cash:1", Kind: "cash", Slot: 1, Amount: 2500_00}}
+	if !reflect.DeepEqual(p.Transfers, want) || p.Stays != 2500_00 {
+		t.Fatalf("transfers = %+v, stays %d", p.Transfers, p.Stays)
 	}
 }

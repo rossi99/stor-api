@@ -10,9 +10,6 @@ import (
 
 // The budget maths from the household's bills sheet. Money is in pence throughout.
 
-// hubSlot is the household's creator: their account receives everyone's pay and sends the payday transfers.
-const hubSlot = 1
-
 var (
 	billKinds       = []string{"bill", "pot", "loan", "saving", "investment"}
 	billCategories  = []string{"essential", "discretionary", "saving"}
@@ -25,6 +22,15 @@ type planBill struct {
 	Months                                     []int16 // empty means every month
 	PaidFrom                                   int16   // 0 is the joint pots, else the member slot
 }
+
+// planMember is someone the plan counts: their pay comes in and they get a cash account.
+type planMember struct {
+	Slot int16
+	Pay  int64
+}
+
+func payKey(slot int16) string  { return fmt.Sprintf("pay:%d", slot) }
+func cashKey(slot int16) string { return fmt.Sprintf("cash:%d", slot) }
 
 type budgetSettings struct {
 	EssentialPct, DiscretionaryPct, SavingPct int64
@@ -60,11 +66,11 @@ type monthPlan struct {
 	ThisMonth                                                                                 map[string]int64 // by bill id
 }
 
-// budgetMonth works out one month. pays holds each member's take-home pay in slot order.
-func budgetMonth(pays []int64, s budgetSettings, bills []planBill, m time.Month) monthPlan {
+// budgetMonth works out one month.
+func budgetMonth(members []planMember, s budgetSettings, bills []planBill, m time.Month) monthPlan {
 	p := monthPlan{ThisMonth: make(map[string]int64, len(bills))}
-	for _, pay := range pays {
-		p.Income += pay
+	for _, member := range members {
+		p.Income += member.Pay
 	}
 	var joint int64
 	for _, b := range bills {
@@ -83,7 +89,7 @@ func budgetMonth(pays []int64, s budgetSettings, bills []planBill, m time.Month)
 	}
 	p.LoanOverpay = max(0, s.LoanAllocation-p.LoanRepayments)
 	p.BillsAndPots = joint - p.FixedInvesting + p.LoanOverpay
-	left, people := p.Income-p.BillsAndPots-p.FixedInvesting, int64(len(pays))
+	left, people := p.Income-p.BillsAndPots-p.FixedInvesting, int64(len(members))
 	if s.CashCap == nil {
 		p.CashEach = left / people
 		return p
@@ -135,9 +141,10 @@ type plan struct {
 	Forecast  []planForecast
 }
 
-// buildPlan is the budget for month (the first of a month) plus a 12-month forecast from it.
-func buildPlan(pays []int64, s budgetSettings, bills []planBill, month time.Time) plan {
-	p := plan{monthPlan: budgetMonth(pays, s, bills, month.Month())}
+// buildPlan is the budget for month (the first of a month) plus a 12-month forecast from it. members are in slot
+// order and include hub, whose account receives everyone's pay and sends the payday transfers.
+func buildPlan(members []planMember, hub int16, s budgetSettings, bills []planBill, month time.Time) plan {
+	p := plan{monthPlan: budgetMonth(members, s, bills, month.Month())}
 	amount := func(b planBill) int64 { return p.ThisMonth[b.ID] }
 
 	pots, loans, investing, where := map[string]int64{}, map[string]int64{}, map[string]int64{}, map[string]int64{}
@@ -177,16 +184,16 @@ func buildPlan(pays []int64, s budgetSettings, bills []planBill, month time.Time
 	where[loanGroup] += p.LoanOverpay
 	investing[largest(investing, "Investing")] += p.AddInvesting
 	where["Investing"] += p.AddInvesting
-	where["Cash accounts"] = int64(len(pays)) * max(0, p.CashEach)
+	where["Cash accounts"] = int64(len(members)) * max(0, p.CashEach)
 	for _, row := range rows(where) {
 		if row.Amount > 0 {
 			p.Groups = append(p.Groups, row)
 		}
 	}
 
-	for i, pay := range pays {
-		if slot := int16(i + 1); slot != hubSlot && pay > 0 {
-			p.Transfers = append(p.Transfers, planTransfer{Key: fmt.Sprintf("pay:%d", slot), Kind: "payIn", Slot: slot, Amount: pay})
+	for _, m := range members {
+		if m.Slot != hub && m.Pay > 0 {
+			p.Transfers = append(p.Transfers, planTransfer{Key: payKey(m.Slot), Kind: "payIn", Slot: m.Slot, Amount: m.Pay})
 		}
 	}
 	var sent int64
@@ -206,9 +213,9 @@ func buildPlan(pays []int64, s budgetSettings, bills []planBill, month time.Time
 	for _, row := range rows(investing) {
 		send(planTransfer{Key: "investing:" + row.Name, Kind: "investing", Group: row.Name, Amount: row.Amount})
 	}
-	for i := range pays {
-		if slot := int16(i + 1); slot != hubSlot {
-			send(planTransfer{Key: fmt.Sprintf("cash:%d", slot), Kind: "cash", Slot: slot, Amount: p.CashEach})
+	for _, m := range members {
+		if m.Slot != hub {
+			send(planTransfer{Key: cashKey(m.Slot), Kind: "cash", Slot: m.Slot, Amount: p.CashEach})
 		}
 	}
 	p.Stays = p.Income - sent
@@ -233,14 +240,13 @@ func buildPlan(pays []int64, s budgetSettings, bills []planBill, month time.Time
 	})
 	p.Biggest = p.Biggest[:min(8, len(p.Biggest))]
 
-	for i := range pays {
-		slot := int16(i + 1)
-		p.Cash = append(p.Cash, planCash{Slot: slot, Allowance: p.CashEach, PersonalBills: personal[slot], Left: p.CashEach - personal[slot]})
+	for _, m := range members {
+		p.Cash = append(p.Cash, planCash{Slot: m.Slot, Allowance: p.CashEach, PersonalBills: personal[m.Slot], Left: p.CashEach - personal[m.Slot]})
 	}
 
 	for i := range 12 {
 		m := month.AddDate(0, i, 0)
-		f := budgetMonth(pays, s, bills, m.Month())
+		f := budgetMonth(members, s, bills, m.Month())
 		row := planForecast{Month: m, Bills: f.LoanOverpay, AddInvesting: f.AddInvesting, CashEach: f.CashEach,
 			IsShort: s.CashCap != nil && f.CashEach < *s.CashCap}
 		for _, b := range bills {
