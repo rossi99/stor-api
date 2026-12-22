@@ -55,10 +55,24 @@ func main() {
 		}
 	}
 	addr := ":" + cmp.Or(os.Getenv("PORT"), "8080")
-	srv := &http.Server{Addr: addr, Handler: api.New(pool, cfg), ReadTimeout: 15 * time.Second}
+	srv := newServer(addr, api.New(pool, cfg))
 	slog.Info("listening", "addr", addr)
 	if err := srv.ListenAndServe(); err != nil {
 		slog.Error("server stopped", "err", err)
 		os.Exit(1)
 	}
+}
+
+// newServer never closes a quiet connection: Vercel's proxy keeps connections open and pauses the
+// process between requests, so a server timeout can close one just as the proxy sends a request on it.
+// http.Server's ReadTimeout would do that, so only the time to read a body is limited, per request.
+func newServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{Addr: addr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != 0 {
+			if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(15 * time.Second)); err != nil {
+				slog.Error("body deadline", "err", err)
+			}
+		}
+		h.ServeHTTP(w, r)
+	})}
 }
