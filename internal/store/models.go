@@ -25,6 +25,14 @@ type Bill struct {
 	CreatedAt   pgtype.Timestamptz
 }
 
+type DeletionCode struct {
+	UserID    pgtype.UUID
+	CodeHash  []byte
+	ExpiresAt pgtype.Timestamptz
+	Attempts  int32
+	SentAt    pgtype.Timestamptz
+}
+
 type Goal struct {
 	HouseholdID  pgtype.UUID
 	ID           string
