@@ -14,7 +14,8 @@ tasks:
     deps: [db-up]
     env:
       DATABASE_URL: '{{.DATABASE_URL}}'
-    cmd: go run ./cmd/stor
+      LOG_MAIL: '1'
+    cmd: go run ./cmd/server
 
   sqlc:
     desc: Regenerate the store package

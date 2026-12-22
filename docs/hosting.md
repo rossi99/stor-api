@@ -1,0 +1,42 @@
+# Hosting
+
+The API runs on Vercel (Hobby plan, London) and its data is in Neon Postgres (Free plan, London). Neither has a card on file, so neither can charge: past a limit they pause. Terms checked 22 December 2026.
+
+| | Free allowance | What happens at the limit |
+|---|---|---|
+| Vercel functions | 4 CPU-hours, 1 million calls a month | Paused until the 30 days pass |
+| Vercel Blob (backups) | 1 GB, 2,000 writes a month | Blob access stops for 30 days |
+| Neon | 1 GB, 100 compute-hours a month (400 hours at the smallest size) | Suspended until next month; data is kept |
+
+Vercel's Hobby plan is for personal, non-commercial use only. Charging for Stór, or running it as a business, needs another plan.
+
+## Deploying
+
+A merge to `main` deploys. No other branch does (`vercel.json`), so unmerged migrations can't reach the real database. Migrations run when the new version starts.
+
+## Settings
+
+Set these for the **Production** environment only.
+
+| Name | Value |
+|---|---|
+| `DATABASE_URL` | Neon's pooled connection string |
+| `CLIENT_IP_HEADER` | `X-Vercel-Forwarded-For`. Vercel overwrites it, so callers can't fake it |
+| `CRON_SECRET` | Random; Vercel sends it when it starts the nightly job |
+| `BLOB_READ_WRITE_TOKEN` | Set by Vercel when the private store is connected |
+| `GOOGLE_CLIENT_ID` | The app's iOS client ID |
+| `SMTP_ADDR`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Any mail provider, port 587. Without them, deletion codes answer 503 |
+
+Never set `LOG_MAIL` here: it writes deletion codes to the log.
+
+## Backups
+
+- Neon can rewind the last 6 hours.
+- Every night between 03:00 and 04:00 UTC, `/internal/upkeep` saves a copy of the data to the private Blob store, where it is deleted after 30 days. Someone who deletes their account stays in those copies until then.
+- `/healthz/backup` answers 503 when there has been no backup for 50 hours.
+
+To restore, download the newest file under `backups/` in the Vercel dashboard, make an empty Neon database, then:
+
+    DATABASE_URL='postgres://...' go run ./cmd/restore -file stor-....tar.gz
+
+It refuses to touch a database that already has accounts. Point the project's `DATABASE_URL` at the new database and redeploy. Everyone signs in again. Anyone who deleted their account after the backup was made will be back, so delete them again.

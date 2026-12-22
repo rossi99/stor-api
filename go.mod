@@ -2,6 +2,8 @@ module rossi99/stor
 
 go 1.25.1
 
+toolchain go1.27.5
+
 require github.com/jackc/pgx/v5 v5.12.0
 
 require (

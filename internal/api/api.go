@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"rossi99/stor/internal/backup"
 	"rossi99/stor/internal/store"
 )
 
@@ -34,7 +35,11 @@ type Server struct {
 	// providers verifies Apple and Google ID tokens, keyed by provider; one not configured is absent.
 	providers map[string]*verifier
 	apple     *appleRevoker
-	mail      mailer
+	// mail is nil when there is no way to send email.
+	mail           mailer
+	clientIPHeader string
+	cronSecret     string
+	backups        backup.Blob
 }
 
 // Config turns on Apple and Google sign-in; Apple deletions also revoke the grant when AppleKey is set.
@@ -42,16 +47,32 @@ type Config struct {
 	GoogleClientID                         string
 	AppleBundleID, AppleTeamID, AppleKeyID string
 	AppleKey                               *ecdsa.PrivateKey
+	// Mail sends deletion codes. LogMail writes them to the log instead, for development only.
+	Mail    *SMTP
+	LogMail bool
+	// ClientIPHeader names the header the host's proxy sets to the caller's address. Leave it empty without
+	// a proxy: a caller could set the header themselves and dodge the rate limits.
+	ClientIPHeader string
+	// CronSecret lets the host start the nightly upkeep; empty turns it off.
+	CronSecret string
+	Backups    backup.Blob
 	// Tests point these at a fake provider and capture emailed codes.
 	googleKeysURL, appleURL string
 	mailer                  mailer
 }
 
 func New(pool *pgxpool.Pool, cfg Config) http.Handler {
-	s := &Server{pool: pool, q: store.New(pool), attempts: newLimiter(20, 3*time.Second), joins: newLimiter(5, 10*time.Minute),
-		providers: map[string]*verifier{}, mail: logMailer{}}
-	if cfg.mailer != nil {
+	s := &Server{pool: pool, q: store.New(pool), providers: map[string]*verifier{},
+		clientIPHeader: cfg.ClientIPHeader, cronSecret: cfg.CronSecret, backups: cfg.Backups}
+	s.attempts = &limiter{q: s.q, name: "attempts", burst: 20, every: 30 * time.Second}
+	s.joins = &limiter{q: s.q, name: "joins", burst: 5, every: 10 * time.Minute}
+	switch {
+	case cfg.mailer != nil:
 		s.mail = cfg.mailer
+	case cfg.Mail != nil:
+		s.mail = *cfg.Mail
+	case cfg.LogMail:
+		s.mail = logMailer{}
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
 	if cfg.GoogleClientID != "" {
@@ -67,6 +88,8 @@ func New(pool *pgxpool.Pool, cfg Config) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("GET /healthz/backup", s.backupHealth)
+	mux.HandleFunc("GET /internal/upkeep", s.upkeep)
 	mux.HandleFunc("POST /auth/sign-up", s.limited(s.signUp))
 	mux.HandleFunc("POST /auth/sign-in", s.limited(s.signIn))
 	mux.HandleFunc("POST /auth/provider", s.limited(s.providerSignIn))
@@ -952,7 +975,8 @@ func fail(w http.ResponseWriter, status int, msg string) {
 	reply(w, status, map[string]string{"error": msg})
 }
 
+// internal logs the route rather than the path, because bill ids are made from their names.
 func internal(w http.ResponseWriter, r *http.Request, err error) {
-	slog.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+	slog.Error("request failed", "route", r.Pattern, "err", err)
 	fail(w, http.StatusInternalServerError, "internal error")
 }

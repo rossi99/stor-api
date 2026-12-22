@@ -266,3 +266,27 @@ SELECT paid_from FROM bills WHERE household_id = $1 AND id = $2;
 
 -- name: CountBills :one
 SELECT count(*) FROM bills WHERE household_id = $1;
+
+-- name: TakeAttempt :execrows
+-- One row when the attempt is allowed, none when the key has used its burst. Refused attempts don't push the wait back.
+INSERT INTO rate_limits AS r (key, full_at) VALUES (@key, now() + make_interval(secs => @every_secs::float8))
+ON CONFLICT (key) DO UPDATE SET full_at = greatest(r.full_at, now()) + make_interval(secs => @every_secs::float8)
+WHERE greatest(r.full_at, now()) + make_interval(secs => @every_secs::float8) <= now() + make_interval(secs => @burst_secs::float8);
+
+-- name: DeleteStaleRateLimits :exec
+DELETE FROM rate_limits WHERE full_at < now();
+
+-- name: DeleteExpiredSessions :exec
+DELETE FROM sessions WHERE expires_at < now();
+
+-- name: DeleteExpiredInvites :exec
+DELETE FROM invites WHERE expires_at < now();
+
+-- name: DeleteExpiredDeletionCodes :exec
+DELETE FROM deletion_codes WHERE expires_at < now();
+
+-- name: RecordBackup :exec
+INSERT INTO backup_runs (bytes) VALUES ($1);
+
+-- name: BackedUpRecently :one
+SELECT EXISTS (SELECT 1 FROM backup_runs WHERE finished_at > now() - interval '50 hours');

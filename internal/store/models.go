@@ -8,6 +8,11 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type BackupRun struct {
+	FinishedAt pgtype.Timestamptz
+	Bytes      int64
+}
+
 type Bill struct {
 	HouseholdID pgtype.UUID
 	ID          string
@@ -75,6 +80,11 @@ type Member struct {
 	ContributionPence int64
 	Name              string
 	NetPayPence       int64
+}
+
+type RateLimit struct {
+	Key    string
+	FullAt pgtype.Timestamptz
 }
 
 type Session struct {

@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "go",
+  "buildCommand": "go build -trimpath -o server ./cmd/server",
+  "regions": ["lhr1"],
+  "git": { "deploymentEnabled": { "**": false, "main": true } },
+  "crons": [{ "path": "/internal/upkeep", "schedule": "0 3 * * *" }]
+}
