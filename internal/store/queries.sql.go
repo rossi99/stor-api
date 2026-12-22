@@ -100,37 +100,25 @@ func (q *Queries) CountDeletionCodeAttempt(ctx context.Context, userID pgtype.UU
 	return err
 }
 
-const countOtherEnvelopes = `-- name: CountOtherEnvelopes :one
-SELECT count(*) FROM envelopes WHERE household_id = $1 AND NOT (ledger_slot = $2 AND name = $3)
+const countGoals = `-- name: CountGoals :one
+SELECT count(*) AS total, (count(*) FILTER (WHERE id = $2))::int > 0 AS has_id FROM goals WHERE household_id = $1
 `
 
-type CountOtherEnvelopesParams struct {
-	HouseholdID pgtype.UUID
-	LedgerSlot  int16
-	Name        string
-}
-
-func (q *Queries) CountOtherEnvelopes(ctx context.Context, arg CountOtherEnvelopesParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countOtherEnvelopes, arg.HouseholdID, arg.LedgerSlot, arg.Name)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countOtherGoals = `-- name: CountOtherGoals :one
-SELECT count(*) FROM goals WHERE household_id = $1 AND id <> $2
-`
-
-type CountOtherGoalsParams struct {
+type CountGoalsParams struct {
 	HouseholdID pgtype.UUID
 	ID          string
 }
 
-func (q *Queries) CountOtherGoals(ctx context.Context, arg CountOtherGoalsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countOtherGoals, arg.HouseholdID, arg.ID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+type CountGoalsRow struct {
+	Total int64
+	HasID bool
+}
+
+func (q *Queries) CountGoals(ctx context.Context, arg CountGoalsParams) (CountGoalsRow, error) {
+	row := q.db.QueryRow(ctx, countGoals, arg.HouseholdID, arg.ID)
+	var i CountGoalsRow
+	err := row.Scan(&i.Total, &i.HasID)
+	return i, err
 }
 
 const createHousehold = `-- name: CreateHousehold :one
@@ -232,19 +220,21 @@ func (q *Queries) DeleteDeletionCode(ctx context.Context, userID pgtype.UUID) er
 	return err
 }
 
-const deleteEnvelope = `-- name: DeleteEnvelope :exec
-DELETE FROM envelopes WHERE household_id = $1 AND ledger_slot = $2 AND name = $3
+const deleteGoal = `-- name: DeleteGoal :execrows
+DELETE FROM goals WHERE household_id = $1 AND id = $2
 `
 
-type DeleteEnvelopeParams struct {
+type DeleteGoalParams struct {
 	HouseholdID pgtype.UUID
-	LedgerSlot  int16
-	Name        string
+	ID          string
 }
 
-func (q *Queries) DeleteEnvelope(ctx context.Context, arg DeleteEnvelopeParams) error {
-	_, err := q.db.Exec(ctx, deleteEnvelope, arg.HouseholdID, arg.LedgerSlot, arg.Name)
-	return err
+func (q *Queries) DeleteGoal(ctx context.Context, arg DeleteGoalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteGoal, arg.HouseholdID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteHousehold = `-- name: DeleteHousehold :exec
@@ -293,20 +283,6 @@ func (q *Queries) DeletePersonalBills(ctx context.Context, arg DeletePersonalBil
 	return err
 }
 
-const deletePersonalEnvelopes = `-- name: DeletePersonalEnvelopes :exec
-DELETE FROM envelopes WHERE household_id = $1 AND ledger_slot = $2::smallint
-`
-
-type DeletePersonalEnvelopesParams struct {
-	HouseholdID pgtype.UUID
-	Slot        int16
-}
-
-func (q *Queries) DeletePersonalEnvelopes(ctx context.Context, arg DeletePersonalEnvelopesParams) error {
-	_, err := q.db.Exec(ctx, deletePersonalEnvelopes, arg.HouseholdID, arg.Slot)
-	return err
-}
-
 const deletePersonalTransactions = `-- name: DeletePersonalTransactions :exec
 DELETE FROM transactions WHERE household_id = $1 AND ledger_slot = $2::smallint
 `
@@ -328,6 +304,24 @@ DELETE FROM sessions WHERE token_hash = $1
 func (q *Queries) DeleteSession(ctx context.Context, tokenHash []byte) error {
 	_, err := q.db.Exec(ctx, deleteSession, tokenHash)
 	return err
+}
+
+const deleteTransaction = `-- name: DeleteTransaction :execrows
+DELETE FROM transactions WHERE household_id = $1 AND id = $2 AND ledger_slot IN (0, $3::smallint)
+`
+
+type DeleteTransactionParams struct {
+	HouseholdID pgtype.UUID
+	ID          string
+	ViewerSlot  int16
+}
+
+func (q *Queries) DeleteTransaction(ctx context.Context, arg DeleteTransactionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTransaction, arg.HouseholdID, arg.ID, arg.ViewerSlot)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteUser = `-- name: DeleteUser :exec
@@ -590,6 +584,23 @@ func (q *Queries) GetUserEmail(ctx context.Context, id pgtype.UUID) (string, err
 	return email, err
 }
 
+const goalHasPot = `-- name: GoalHasPot :one
+SELECT EXISTS (SELECT 1 FROM goals g JOIN bills b ON b.household_id = g.household_id AND b.id = g.bill_id AND b.kind = 'saving'
+               WHERE g.household_id = $1 AND g.id = $2)
+`
+
+type GoalHasPotParams struct {
+	HouseholdID pgtype.UUID
+	ID          string
+}
+
+func (q *Queries) GoalHasPot(ctx context.Context, arg GoalHasPotParams) (bool, error) {
+	row := q.db.QueryRow(ctx, goalHasPot, arg.HouseholdID, arg.ID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const hasOpenSeat = `-- name: HasOpenSeat :one
 SELECT EXISTS (SELECT 1 FROM members WHERE household_id = $1 AND user_id IS NULL)
 `
@@ -606,7 +617,6 @@ SELECT NOT EXISTS (SELECT 1 FROM members m WHERE m.household_id = $1 AND m.slot 
    AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.household_id = $1)
    AND NOT EXISTS (SELECT 1 FROM goals g WHERE g.household_id = $1)
    AND NOT EXISTS (SELECT 1 FROM bills b WHERE b.household_id = $1)
-   AND NOT EXISTS (SELECT 1 FROM envelopes e WHERE e.household_id = $1)
 `
 
 type HouseholdIsDisposableParams struct {
@@ -623,8 +633,8 @@ func (q *Queries) HouseholdIsDisposable(ctx context.Context, arg HouseholdIsDisp
 }
 
 const insertGoal = `-- name: InsertGoal :exec
-INSERT INTO goals (household_id, id, name, saved_pence, target_pence, monthly_pence, note)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO goals (household_id, id, name, saved_pence, target_pence, monthly_pence, note, bill_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (household_id, id) DO NOTHING
 `
 
@@ -636,6 +646,7 @@ type InsertGoalParams struct {
 	TargetPence  int64
 	MonthlyPence int64
 	Note         string
+	BillID       pgtype.Text
 }
 
 func (q *Queries) InsertGoal(ctx context.Context, arg InsertGoalParams) error {
@@ -647,6 +658,7 @@ func (q *Queries) InsertGoal(ctx context.Context, arg InsertGoalParams) error {
 		arg.TargetPence,
 		arg.MonthlyPence,
 		arg.Note,
+		arg.BillID,
 	)
 	return err
 }
@@ -689,6 +701,22 @@ func (q *Queries) InsertTransaction(ctx context.Context, arg InsertTransactionPa
 		arg.Monogram,
 	)
 	return err
+}
+
+const isSavingsPot = `-- name: IsSavingsPot :one
+SELECT EXISTS (SELECT 1 FROM bills WHERE household_id = $1 AND id = $2 AND kind = 'saving')
+`
+
+type IsSavingsPotParams struct {
+	HouseholdID pgtype.UUID
+	ID          string
+}
+
+func (q *Queries) IsSavingsPot(ctx context.Context, arg IsSavingsPotParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isSavingsPot, arg.HouseholdID, arg.ID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const listBills = `-- name: ListBills :many
@@ -746,19 +774,27 @@ func (q *Queries) ListBills(ctx context.Context, householdID pgtype.UUID) ([]Lis
 }
 
 const listGoals = `-- name: ListGoals :many
-SELECT id, name, saved_pence, target_pence, monthly_pence, note
-FROM goals WHERE household_id = $1 ORDER BY name
+SELECT g.id, g.name, g.saved_pence, g.target_pence, g.monthly_pence, g.note,
+       b.id AS bill_id, b.amount_pence AS bill_amount_pence, b.frequency AS bill_frequency, b.months AS bill_months
+FROM goals g
+LEFT JOIN bills b ON b.household_id = g.household_id AND b.id = g.bill_id AND b.kind = 'saving'
+WHERE g.household_id = $1 ORDER BY g.name
 `
 
 type ListGoalsRow struct {
-	ID           string
-	Name         string
-	SavedPence   int64
-	TargetPence  int64
-	MonthlyPence int64
-	Note         string
+	ID              string
+	Name            string
+	SavedPence      int64
+	TargetPence     int64
+	MonthlyPence    int64
+	Note            string
+	BillID          pgtype.Text
+	BillAmountPence pgtype.Int8
+	BillFrequency   pgtype.Text
+	BillMonths      []int16
 }
 
+// A linked bill that stopped being a savings pot no longer funds the goal, so its columns come back NULL.
 func (q *Queries) ListGoals(ctx context.Context, householdID pgtype.UUID) ([]ListGoalsRow, error) {
 	rows, err := q.db.Query(ctx, listGoals, householdID)
 	if err != nil {
@@ -775,6 +811,10 @@ func (q *Queries) ListGoals(ctx context.Context, householdID pgtype.UUID) ([]Lis
 			&i.TargetPence,
 			&i.MonthlyPence,
 			&i.Note,
+			&i.BillID,
+			&i.BillAmountPence,
+			&i.BillFrequency,
+			&i.BillMonths,
 		); err != nil {
 			return nil, err
 		}
@@ -847,75 +887,6 @@ func (q *Queries) ListTicks(ctx context.Context, arg ListTicksParams) ([]string,
 			return nil, err
 		}
 		items = append(items, key)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listVisibleEnvelopes = `-- name: ListVisibleEnvelopes :many
-SELECT e.ledger_slot, e.name, e.budget_pence,
-       coalesce(sum(-t.amount_pence) FILTER (WHERE t.occurred_at >= $2::timestamptz), 0)::bigint AS spent_pence,
-       count(t.id) FILTER (WHERE t.occurred_at >= $2::timestamptz) AS payments,
-       coalesce(sum(-t.amount_pence) FILTER (WHERE t.occurred_at < $2::timestamptz), 0)::bigint AS earlier_pence,
-       EXISTS (SELECT 1 FROM transactions h WHERE h.household_id = e.household_id AND h.ledger_slot = e.ledger_slot
-               AND h.occurred_at < $3::timestamptz) AS has_history
-FROM envelopes e
-LEFT JOIN transactions t ON t.household_id = e.household_id AND t.ledger_slot = e.ledger_slot AND t.category = e.name
-    AND t.amount_pence < 0 AND t.occurred_at >= $4::timestamptz
-WHERE e.household_id = $1 AND e.ledger_slot IN (0, $5::smallint)
-GROUP BY e.household_id, e.ledger_slot, e.name
-ORDER BY e.created_at, e.name
-`
-
-type ListVisibleEnvelopesParams struct {
-	HouseholdID pgtype.UUID
-	Month       pgtype.Timestamptz
-	UsedBy      pgtype.Timestamptz
-	Since       pgtype.Timestamptz
-	ViewerSlot  int16
-}
-
-type ListVisibleEnvelopesRow struct {
-	LedgerSlot   int16
-	Name         string
-	BudgetPence  int64
-	SpentPence   int64
-	Payments     int64
-	EarlierPence int64
-	HasHistory   bool
-}
-
-// The joint pot's and the viewer's own envelopes. since is three months before month, and has_history says the
-// ledger was in use before used_by; a newer ledger's three-month average would read low.
-func (q *Queries) ListVisibleEnvelopes(ctx context.Context, arg ListVisibleEnvelopesParams) ([]ListVisibleEnvelopesRow, error) {
-	rows, err := q.db.Query(ctx, listVisibleEnvelopes,
-		arg.HouseholdID,
-		arg.Month,
-		arg.UsedBy,
-		arg.Since,
-		arg.ViewerSlot,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListVisibleEnvelopesRow
-	for rows.Next() {
-		var i ListVisibleEnvelopesRow
-		if err := rows.Scan(
-			&i.LedgerSlot,
-			&i.Name,
-			&i.BudgetPence,
-			&i.SpentPence,
-			&i.Payments,
-			&i.EarlierPence,
-			&i.HasHistory,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1071,6 +1042,39 @@ type ReleaseSeatParams struct {
 func (q *Queries) ReleaseSeat(ctx context.Context, arg ReleaseSeatParams) error {
 	_, err := q.db.Exec(ctx, releaseSeat, arg.HouseholdID, arg.Slot)
 	return err
+}
+
+const replaceGoal = `-- name: ReplaceGoal :execrows
+UPDATE goals SET name = $3, saved_pence = $4, target_pence = $5, monthly_pence = $6, note = $7, bill_id = $8
+WHERE household_id = $1 AND id = $2
+`
+
+type ReplaceGoalParams struct {
+	HouseholdID  pgtype.UUID
+	ID           string
+	Name         string
+	SavedPence   int64
+	TargetPence  int64
+	MonthlyPence int64
+	Note         string
+	BillID       pgtype.Text
+}
+
+func (q *Queries) ReplaceGoal(ctx context.Context, arg ReplaceGoalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replaceGoal,
+		arg.HouseholdID,
+		arg.ID,
+		arg.Name,
+		arg.SavedPence,
+		arg.TargetPence,
+		arg.MonthlyPence,
+		arg.Note,
+		arg.BillID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const saveDeletionCode = `-- name: SaveDeletionCode :exec
@@ -1313,28 +1317,6 @@ func (q *Queries) UpsertBill(ctx context.Context, arg UpsertBillParams) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const upsertEnvelope = `-- name: UpsertEnvelope :exec
-INSERT INTO envelopes (household_id, ledger_slot, name, budget_pence) VALUES ($1, $2, $3, $4)
-ON CONFLICT (household_id, ledger_slot, name) DO UPDATE SET budget_pence = EXCLUDED.budget_pence
-`
-
-type UpsertEnvelopeParams struct {
-	HouseholdID pgtype.UUID
-	LedgerSlot  int16
-	Name        string
-	BudgetPence int64
-}
-
-func (q *Queries) UpsertEnvelope(ctx context.Context, arg UpsertEnvelopeParams) error {
-	_, err := q.db.Exec(ctx, upsertEnvelope,
-		arg.HouseholdID,
-		arg.LedgerSlot,
-		arg.Name,
-		arg.BudgetPence,
-	)
-	return err
 }
 
 const upsertInvite = `-- name: UpsertInvite :exec

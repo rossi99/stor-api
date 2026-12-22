@@ -58,6 +58,14 @@ func thisMonth(b planBill, m time.Month) int64 {
 	return b.Amount
 }
 
+// perMonth is what a bill averages over a year, for a figure that shouldn't change with the month.
+func perMonth(b planBill) int64 {
+	if len(b.Months) > 0 {
+		return roundDiv(b.Amount*int64(len(b.Months)), 12)
+	}
+	return thisMonth(b, time.January)
+}
+
 // roundDiv rounds half up; amounts here are never negative.
 func roundDiv(a, n int64) int64 { return (a + n/2) / n }
 

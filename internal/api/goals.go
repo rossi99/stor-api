@@ -1,106 +1,89 @@
 package api
 
 import (
-	"context"
-	"fmt"
+	"errors"
 	"net/http"
 	"strings"
-	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"rossi99/stor/internal/store"
 )
 
-// Per household, so one can't store without limit.
-const (
-	maxGoals     = 100
-	maxEnvelopes = 100
-)
+// maxGoals keeps one household from storing without limit.
+const maxGoals = 100
 
-// createGoal is idempotent on the id the device generates: a retry changes nothing.
+// goalParams checks a goal from the app, all but its pot.
+func goalParams(g goal, v viewer) (store.InsertGoalParams, bool) {
+	name, note := strings.TrimSpace(g.Name), strings.TrimSpace(g.Note)
+	saved, savedOK := pence(g.Saved)
+	target, targetOK := pence(g.Target)
+	monthly, monthlyOK := pence(g.Monthly)
+	p := store.InsertGoalParams{
+		HouseholdID: v.household, ID: g.ID, Name: name, SavedPence: saved, TargetPence: target, MonthlyPence: monthly, Note: note,
+	}
+	if g.BillID != nil {
+		p.BillID = pgtype.Text{String: *g.BillID, Valid: true}
+	}
+	return p, g.ID != "" && len(g.ID) <= 64 && name != "" && utf8.RuneCountInString(name) <= 100 && utf8.RuneCountInString(note) <= 200 &&
+		savedOK && saved >= 0 && targetOK && target > 0 && monthlyOK && monthly >= 0
+}
+
+// checkPot writes the error response itself when the goal's bill isn't one of the household's savings pots.
+func (s *Server) checkPot(w http.ResponseWriter, r *http.Request, p store.InsertGoalParams) bool {
+	if !p.BillID.Valid {
+		return true
+	}
+	ok, err := s.q.IsSavingsPot(r.Context(), store.IsSavingsPotParams{HouseholdID: p.HouseholdID, ID: p.BillID.String})
+	if err != nil {
+		internal(w, r, err)
+		return false
+	}
+	if !ok {
+		fail(w, http.StatusBadRequest, "not a savings pot")
+	}
+	return ok
+}
+
+func potTaken(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "goals_bill_key"
+}
+
+// createGoal is idempotent on the id the device generates: a retry changes nothing, even if the goal's pot has gone since.
 func (s *Server) createGoal(w http.ResponseWriter, r *http.Request, v viewer) {
 	var g goal
 	if !decode(w, r, &g) {
 		return
 	}
-	name, note := strings.TrimSpace(g.Name), strings.TrimSpace(g.Note)
-	saved, savedOK := pence(g.Saved)
-	target, targetOK := pence(g.Target)
-	monthly, monthlyOK := pence(g.Monthly)
-	if g.ID == "" || len(g.ID) > 64 || name == "" || utf8.RuneCountInString(name) > 100 || utf8.RuneCountInString(note) > 200 ||
-		!savedOK || saved < 0 || !targetOK || target <= 0 || !monthlyOK || monthly < 0 {
+	params, ok := goalParams(g, v)
+	if !ok {
 		fail(w, http.StatusBadRequest, "invalid goal")
 		return
 	}
-	others, err := s.q.CountOtherGoals(r.Context(), store.CountOtherGoalsParams{HouseholdID: v.household, ID: g.ID})
+	existing, err := s.q.CountGoals(r.Context(), store.CountGoalsParams{HouseholdID: v.household, ID: g.ID})
 	if err != nil {
 		internal(w, r, err)
 		return
 	}
-	if others >= maxGoals {
-		fail(w, http.StatusConflict, "too many goals")
-		return
-	}
-	err = s.q.InsertGoal(r.Context(), store.InsertGoalParams{
-		HouseholdID: v.household, ID: g.ID, Name: name, SavedPence: saved, TargetPence: target, MonthlyPence: monthly, Note: note,
-	})
-	if err != nil {
-		internal(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-type envelope struct {
-	Name              string   `json:"name"`
-	Spent             float64  `json:"spent"`
-	Budget            float64  `json:"budget"`
-	Detail            string   `json:"detail"`
-	Pace              string   `json:"pace"`
-	ThreeMonthAverage *float64 `json:"threeMonthAverage,omitempty"`
-}
-
-// setEnvelope creates an envelope or replaces its budget; a budget of 0 removes it.
-// Members budget the joint pot and their own ledger, never each other's.
-func (s *Server) setEnvelope(w http.ResponseWriter, r *http.Request, v viewer) {
-	var body struct {
-		Name   string  `json:"name"`
-		Budget float64 `json:"budget"`
-	}
-	if !decode(w, r, &body) {
-		return
-	}
-	slot, ledgerOK := v.slotFor(r.PathValue("ledger"))
-	name := strings.TrimSpace(body.Name)
-	budget, budgetOK := pence(body.Budget)
-	if !ledgerOK || name == "" || utf8.RuneCountInString(name) > 60 || !budgetOK || budget < 0 {
-		fail(w, http.StatusBadRequest, "invalid envelope")
-		return
-	}
-	if slot != 0 && slot != v.slot {
-		fail(w, http.StatusForbidden, "another member's ledger")
-		return
-	}
-	if budget == 0 {
-		if err := s.q.DeleteEnvelope(r.Context(), store.DeleteEnvelopeParams{HouseholdID: v.household, LedgerSlot: slot, Name: name}); err != nil {
-			internal(w, r, err)
-			return
-		}
+	if existing.HasID {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	others, err := s.q.CountOtherEnvelopes(r.Context(), store.CountOtherEnvelopesParams{HouseholdID: v.household, LedgerSlot: slot, Name: name})
-	if err != nil {
-		internal(w, r, err)
+	if existing.Total >= maxGoals {
+		fail(w, http.StatusConflict, "too many goals")
 		return
 	}
-	if others >= maxEnvelopes {
-		fail(w, http.StatusConflict, "too many envelopes")
+	if !s.checkPot(w, r, params) {
 		return
 	}
-	err = s.q.UpsertEnvelope(r.Context(), store.UpsertEnvelopeParams{HouseholdID: v.household, LedgerSlot: slot, Name: name, BudgetPence: budget})
+	err = s.q.InsertGoal(r.Context(), params)
+	if potTaken(err) {
+		fail(w, http.StatusConflict, "that pot already funds a goal")
+		return
+	}
 	if err != nil {
 		internal(w, r, err)
 		return
@@ -108,37 +91,48 @@ func (s *Server) setEnvelope(w http.ResponseWriter, r *http.Request, v viewer) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// envelopesBySlot is month's envelopes for the joint pot and the viewer. Other members' are left out: their category
-// totals would say more than the single total the household is meant to see.
-func (s *Server) envelopesBySlot(ctx context.Context, v viewer, month time.Time) (map[int16][]envelope, error) {
-	rows, err := s.q.ListVisibleEnvelopes(ctx, store.ListVisibleEnvelopesParams{
-		HouseholdID: v.household, ViewerSlot: v.slot,
-		Month:  pgtype.Timestamptz{Time: month, Valid: true},
-		Since:  pgtype.Timestamptz{Time: month.AddDate(0, -3, 0), Valid: true},
-		UsedBy: pgtype.Timestamptz{Time: month.AddDate(0, -2, 0), Valid: true},
-	})
+// replaceGoal never creates, so a late save can't bring back a goal someone deleted.
+func (s *Server) replaceGoal(w http.ResponseWriter, r *http.Request, v viewer) {
+	var g goal
+	if !decode(w, r, &g) {
+		return
+	}
+	id := r.PathValue("id")
+	mismatch := g.ID != "" && g.ID != id
+	g.ID = id
+	params, ok := goalParams(g, v)
+	if !ok || mismatch {
+		fail(w, http.StatusBadRequest, "invalid goal")
+		return
+	}
+	if !s.checkPot(w, r, params) {
+		return
+	}
+	n, err := s.q.ReplaceGoal(r.Context(), store.ReplaceGoalParams(params))
+	if potTaken(err) {
+		fail(w, http.StatusConflict, "that pot already funds a goal")
+		return
+	}
 	if err != nil {
-		return nil, err
+		internal(w, r, err)
+		return
 	}
-	out := map[int16][]envelope{}
-	for _, row := range rows {
-		e := envelope{Name: row.Name, Spent: pounds(row.SpentPence), Budget: pounds(row.BudgetPence), Pace: "Within budget"}
-		switch row.Payments {
-		case 0:
-			e.Detail = "No spending yet"
-		case 1:
-			e.Detail = "1 payment"
-		default:
-			e.Detail = fmt.Sprintf("%d payments", row.Payments)
-		}
-		if row.SpentPence > row.BudgetPence {
-			e.Pace = "Over budget"
-		}
-		if row.HasHistory {
-			average := pounds(roundDiv(row.EarlierPence, 3))
-			e.ThreeMonthAverage = &average
-		}
-		out[row.LedgerSlot] = append(out[row.LedgerSlot], e)
+	if n == 0 {
+		fail(w, http.StatusNotFound, "no such goal")
+		return
 	}
-	return out, nil
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) deleteGoal(w http.ResponseWriter, r *http.Request, v viewer) {
+	n, err := s.q.DeleteGoal(r.Context(), store.DeleteGoalParams{HouseholdID: v.household, ID: r.PathValue("id")})
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if n == 0 {
+		fail(w, http.StatusNotFound, "no such goal")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

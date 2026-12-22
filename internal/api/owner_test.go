@@ -49,7 +49,6 @@ func TestOwnerLeaves(t *testing.T) {
 		{"ledger": "third", "name": "Dan", "netPay": 1000},
 	})
 	c.expect(204, "PUT", "/bills/rent", ana, bill("rent", "Home", "bill", 1000))
-	c.expect(204, "PUT", "/ledgers/you/envelopes", ana, budget("Groceries", 40))
 
 	now := time.Now().UTC()
 	month := now.Format("2006-01")
@@ -80,12 +79,12 @@ func TestOwnerLeaves(t *testing.T) {
 			t.Fatalf("transfer %d = %v, want %s not done", i, tr, want[i])
 		}
 	}
-	var ticks, envelopes int
-	if err := pool.QueryRow(context.Background(), `SELECT (SELECT count(*) FROM transfer_ticks), (SELECT count(*) FROM envelopes)`).Scan(&ticks, &envelopes); err != nil {
+	var ticks int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM transfer_ticks`).Scan(&ticks); err != nil {
 		t.Fatal(err)
 	}
-	if ticks != 1 || envelopes != 0 {
-		t.Fatalf("%d ticks and %d envelopes left, want only last month's tick", ticks, envelopes)
+	if ticks != 1 {
+		t.Fatalf("%d ticks left, want only last month's", ticks)
 	}
 
 	// Ana can't come back on the old code. Sam now decides, and whoever takes seat 1 is only a member.

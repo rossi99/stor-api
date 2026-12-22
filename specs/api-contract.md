@@ -7,7 +7,7 @@ What the iOS app's `HTTPBackend` calls. The Swift models under `app/Stor/Models`
 - Money is a JSON number in major units. `Ledger` is `you`, `joint`, `partner`, `third` or `fourth`, relative to the signed-in user: the other members in household order. A household has 1 to 4 members, and only its members' ledgers are valid.
 - Authenticated requests send `Authorization: Bearer <token>`.
 - `429` means too many sign-in, sign-up, join or deletion attempts from one address (or joins from one account); wait and retry.
-- `401` means bad credentials or an expired token. `409` means the email already has an account on sign-up or Apple/Google sign-in, and a conflict elsewhere (see each endpoint). `403` means the action is the household owner's, or the ledger is another member's. `404` on a write means the thing is missing or not yours. Anything else non-2xx shows a generic error.
+- `401` means bad credentials or an expired token. `409` means the email already has an account on sign-up or Apple/Google sign-in, and a conflict elsewhere (see each endpoint). `403` means only the household's owner can do it. `404` on a write means the thing is missing or not yours. Anything else non-2xx shows a generic error.
 - Lists are always present, empty when there is nothing. `averageSharedOutgoings`, `emergencyFund` and `netWorth` are omitted or null until known. Other optional fields may be null or absent.
 
 ## Endpoints
@@ -24,6 +24,7 @@ What the iOS app's `HTTPBackend` calls. The Swift models under `app/Stor/Models`
 | DELETE | `/auth/account` | `{password}` or `{code}` | 204 |
 | GET | `/household` | | `HouseholdSnapshot` |
 | POST | `/transactions` | `Transaction` | 2xx |
+| DELETE | `/transactions/{id}` | | 204 |
 | PUT | `/household/contributions` | `[{ledger, amount}]` | 2xx |
 | PUT | `/household/members` | `[{ledger, name, netPay}]` | 204 |
 | PUT | `/household/budget` | `BudgetSettings` | 204 |
@@ -31,7 +32,8 @@ What the iOS app's `HTTPBackend` calls. The Swift models under `app/Stor/Models`
 | POST | `/household/join` | `{code}` | `AuthSession` without `token` |
 | PUT | `/goals/{id}/monthly` | `{monthly}` | 2xx |
 | POST | `/goals` | `Goal` | 204 |
-| PUT | `/ledgers/{ledger}/envelopes` | `{name, budget}` | 204 |
+| PUT | `/goals/{id}` | `Goal` | 204 |
+| DELETE | `/goals/{id}` | | 204 |
 | PUT | `/bills/{id}` | `Bill` | 204 |
 | DELETE | `/bills/{id}` | | 204 |
 | GET | `/plan?month=YYYY-MM` | | `BudgetPlan` |
@@ -52,8 +54,10 @@ What the iOS app's `HTTPBackend` calls. The Swift models under `app/Stor/Models`
 - `PUT /household/members` sets names and take-home pay for personal ledgers. Any member may set any member's.
 - `POST /household/invites` returns an 8-character code like `ABCD-EFGH`, valid for 48 hours and once only; a new invite replaces the household's previous one. `403` unless you are the household's owner. `409` when the household has no empty seat.
 - `POST /household/join` ignores case, spaces and dashes in the code. The signed-in user takes the household's first empty seat, and the household sign-up made for them is deleted. `404` for an unknown, used or expired code; `409` when the household is full, it is already theirs, or their own household holds any data or another member.
-- `PUT /ledgers/{ledger}/envelopes` creates the envelope or replaces its budget. `name` is one of the app's spend categories, and the server counts that ledger's matching spending into it. A `budget` of 0 removes the envelope. You can budget `joint` and `you`; `403` for another member's ledger.
-- `POST /goals` keeps the first version of an `id`, so a retry never undoes a later change. `target` must be above 0. `409` past 100 goals, and likewise past 100 envelopes.
+- `POST /goals` keeps the first version of an `id`, so a retry never undoes a later change. `target` must be above 0. `409` past 100 goals.
+- `PUT /goals/{id}` replaces the whole goal, `saved` included. It never creates one: `404` if the goal is gone.
+- `Goal.billId` is the savings pot (a bill of kind `saving`) that funds the goal, null or absent when there is none. While it is set, the goal's `monthly` is what that pot averages per month, whatever was sent, and `PUT /goals/{id}/monthly` is `409`. `400` if the bill isn't one of the household's savings pots; `409` if another goal already uses it. Deleting the bill, or changing its kind, returns `billId` to null and `monthly` to the last amount sent.
+- `DELETE /transactions/{id}` removes a joint spend or one of your own. `404` for anything else.
 - `PUT /household/size` takes 1 to 4, and is `403` unless you are the household's owner. Growing adds unnamed members; shrinking removes the last members and returns `409` if any of them has an account, spending or personal bills recorded.
 - `PUT /bills/{id}`: `paidFrom` is `joint` or `you`, so personal bills are only ever your own; `404` when the id is another member's personal bill. `409` when a joint bill would become personal (delete it and add a new one instead), or a new bill would pass the household's 500. Personal bills ignore `group`, `kind` and `category` (they come back as `""`, `bill`, `discretionary`). `months` is only allowed on a monthly bill.
 - `PUT /plan/transfers` takes a `key` from the plan (`pay:`, `pot:`, `investing:` or `cash:` followed by its name) and ticks a payday transfer (`done: true`) or unticks it for that budget month. Ticks are shared by the household.
@@ -75,7 +79,7 @@ HouseholdMember { ledger, name, initials, role, netPay, contribution, hasAccount
 LedgerSummary   { ledger, available, spent, committed, unbudgeted, envelopes: [Envelope] }
 Envelope        { name, spent, budget, detail, pace, threeMonthAverage? }
 Transaction     { id, date, title, category, amount, actor?, actorName?, ledger, tag, splitPercent?, monogram }
-Goal            { id, name, saved, target, monthly, note }
+Goal            { id, name, saved, target, monthly, note, billId? }
 NetWorth        { current, monthlyChange, series: { "1M"|"6M"|"1Y"|"All": [{ date, value }] } }
 AccountGroup    { id, name, ledger?, accounts: [{ id, name, kind, value }] }
 MonthRecap      { month, year, total, budget, income, saved, takeaway,
@@ -100,7 +104,7 @@ BudgetPlan {
 ```
 
 - `LedgerSummary.available` is money in besides contributions: carry-over for `joint`, the allowance for `you` and `partner`. The app adds contributions to the joint figure itself.
-- `envelopes` are this month's, for `joint` and `you` only; other members' lists are always empty. `threeMonthAverage` is left out until the ledger has been in use for the three full months before this one.
+- `envelopes` is always empty. The plan's joint bills of kind `pot` are the envelopes, measured against joint spending whose `category` is the pot's name.
 - `AccountGroup.ledger` is null for liabilities, whose values are negative.
 - `recaps` are oldest first. `AlertItem.kind` is `envelope`, `payslip`, `jointPot` or `goal`; `tone` is `attention` or `positive`.
 - A new household returns two members with empty `name` and `initials`, and the app shows "You" and "Partner". `members` lists the signed-in user first; `ledgers` is `you`, `joint`, then the others. `initials` come from the first and last names. `hasAccount` is false for a seat nobody has claimed. `role` is `owner`, `member`, or empty for an unclaimed seat: the owner alone invites people and sets the household size. The server must omit every other member's personal-ledger transactions from a member's response.
