@@ -77,10 +77,12 @@ func New(pool *pgxpool.Pool, cfg Config) http.Handler {
 	mux.HandleFunc("GET /auth/session", s.session)
 	mux.HandleFunc("GET /household", s.authed(s.household))
 	mux.HandleFunc("POST /transactions", s.authed(s.addTransaction))
+	mux.HandleFunc("DELETE /transactions/{id}", s.authed(s.deleteTransaction))
 	mux.HandleFunc("PUT /household/contributions", s.authed(s.setContributions))
 	mux.HandleFunc("POST /goals", s.authed(s.createGoal))
+	mux.HandleFunc("PUT /goals/{id}", s.authed(s.replaceGoal))
+	mux.HandleFunc("DELETE /goals/{id}", s.authed(s.deleteGoal))
 	mux.HandleFunc("PUT /goals/{id}/monthly", s.authed(s.setGoalMonthly))
-	mux.HandleFunc("PUT /ledgers/{ledger}/envelopes", s.authed(s.setEnvelope))
 	mux.HandleFunc("PUT /household/linked-accounts", s.authed(s.setLinkedAccounts))
 	mux.HandleFunc("PUT /household/top-up-day", s.authed(s.setTopUpDay))
 	mux.HandleFunc("PUT /household/size", s.authed(ownerOnly(s.setHouseholdSize)))
@@ -433,9 +435,6 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request, v viewer)
 		if err := q.DeletePersonalTransactions(ctx, store.DeletePersonalTransactionsParams{HouseholdID: v.household, Slot: v.slot}); err != nil {
 			return err
 		}
-		if err := q.DeletePersonalEnvelopes(ctx, store.DeletePersonalEnvelopesParams{HouseholdID: v.household, Slot: v.slot}); err != nil {
-			return err
-		}
 		if err := q.ForgetActorName(ctx, store.ForgetActorNameParams{HouseholdID: v.household, Slot: v.slot}); err != nil {
 			return err
 		}
@@ -528,12 +527,12 @@ type member struct {
 }
 
 type ledgerSummary struct {
-	Ledger     string     `json:"ledger"`
-	Available  float64    `json:"available"`
-	Spent      float64    `json:"spent"`
-	Committed  float64    `json:"committed"`
-	Unbudgeted float64    `json:"unbudgeted"`
-	Envelopes  []envelope `json:"envelopes"`
+	Ledger     string  `json:"ledger"`
+	Available  float64 `json:"available"`
+	Spent      float64 `json:"spent"`
+	Committed  float64 `json:"committed"`
+	Unbudgeted float64 `json:"unbudgeted"`
+	Envelopes  []any   `json:"envelopes"` // always empty: the plan's spending pots are the envelopes
 }
 
 type transaction struct {
@@ -557,6 +556,7 @@ type goal struct {
 	Target  float64 `json:"target"`
 	Monthly float64 `json:"monthly"`
 	Note    string  `json:"note"`
+	BillID  *string `json:"billId"` // the savings pot funding it, which then sets Monthly
 }
 
 // averageSharedOutgoings, emergencyFund and netWorth are omitted until there is data behind them.
@@ -626,11 +626,6 @@ func (s *Server) household(w http.ResponseWriter, r *http.Request, v viewer) {
 	for _, row := range spent {
 		spentBySlot[row.LedgerSlot] = row.SpentPence
 	}
-	envelopes, err := s.envelopesBySlot(ctx, v, month)
-	if err != nil {
-		internal(w, r, err)
-		return
-	}
 	slots := []int16{v.slot, 0}
 	for slot := int16(1); slot <= v.size; slot++ {
 		if slot != v.slot {
@@ -638,9 +633,7 @@ func (s *Server) household(w http.ResponseWriter, r *http.Request, v viewer) {
 		}
 	}
 	for _, slot := range slots {
-		snap.Ledgers = append(snap.Ledgers, ledgerSummary{
-			Ledger: v.ledgerFor(slot), Spent: pounds(spentBySlot[slot]), Envelopes: append([]envelope{}, envelopes[slot]...),
-		})
+		snap.Ledgers = append(snap.Ledgers, ledgerSummary{Ledger: v.ledgerFor(slot), Spent: pounds(spentBySlot[slot]), Envelopes: []any{}})
 	}
 
 	txns, err := s.q.ListVisibleTransactions(ctx, store.ListVisibleTransactionsParams{HouseholdID: v.household, ViewerSlot: v.slot})
@@ -673,10 +666,15 @@ func (s *Server) household(w http.ResponseWriter, r *http.Request, v viewer) {
 		return
 	}
 	for _, g := range goals {
-		snap.Goals = append(snap.Goals, goal{
+		out := goal{
 			ID: g.ID, Name: g.Name, Saved: pounds(g.SavedPence), Target: pounds(g.TargetPence),
 			Monthly: pounds(g.MonthlyPence), Note: g.Note,
-		})
+		}
+		if g.BillID.Valid {
+			out.BillID = &g.BillID.String
+			out.Monthly = pounds(perMonth(planBill{Amount: g.BillAmountPence.Int64, Frequency: g.BillFrequency.String, Months: g.BillMonths}))
+		}
+		snap.Goals = append(snap.Goals, out)
 	}
 	reply(w, http.StatusOK, snap)
 }
@@ -716,6 +714,20 @@ func (s *Server) addTransaction(w http.ResponseWriter, r *http.Request, v viewer
 	// A retried POST with the same id is a no-op, not a duplicate row.
 	if err := s.q.InsertTransaction(r.Context(), params); err != nil {
 		internal(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteTransaction removes a joint spend or one of the viewer's own.
+func (s *Server) deleteTransaction(w http.ResponseWriter, r *http.Request, v viewer) {
+	n, err := s.q.DeleteTransaction(r.Context(), store.DeleteTransactionParams{HouseholdID: v.household, ID: r.PathValue("id"), ViewerSlot: v.slot})
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if n == 0 {
+		fail(w, http.StatusNotFound, "no such transaction")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -811,6 +823,15 @@ func (s *Server) setGoalMonthly(w http.ResponseWriter, r *http.Request, v viewer
 	monthly, ok := pence(body.Monthly)
 	if !ok || monthly < 0 {
 		fail(w, http.StatusBadRequest, "invalid monthly")
+		return
+	}
+	funded, err := s.q.GoalHasPot(r.Context(), store.GoalHasPotParams{HouseholdID: v.household, ID: r.PathValue("id")})
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if funded {
+		fail(w, http.StatusConflict, "this goal's savings pot sets its monthly amount")
 		return
 	}
 	n, err := s.q.SetGoalMonthly(r.Context(), store.SetGoalMonthlyParams{HouseholdID: v.household, ID: r.PathValue("id"), MonthlyPence: monthly})
