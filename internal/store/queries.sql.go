@@ -27,6 +27,17 @@ func (q *Queries) AddMembersUpTo(ctx context.Context, arg AddMembersUpToParams) 
 	return err
 }
 
+const backedUpRecently = `-- name: BackedUpRecently :one
+SELECT EXISTS (SELECT 1 FROM backup_runs WHERE finished_at > now() - interval '50 hours')
+`
+
+func (q *Queries) BackedUpRecently(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, backedUpRecently)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const claimSeat = `-- name: ClaimSeat :exec
 UPDATE members SET user_id = $3 WHERE household_id = $1 AND slot = $2
 `
@@ -220,6 +231,33 @@ func (q *Queries) DeleteDeletionCode(ctx context.Context, userID pgtype.UUID) er
 	return err
 }
 
+const deleteExpiredDeletionCodes = `-- name: DeleteExpiredDeletionCodes :exec
+DELETE FROM deletion_codes WHERE expires_at < now()
+`
+
+func (q *Queries) DeleteExpiredDeletionCodes(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteExpiredDeletionCodes)
+	return err
+}
+
+const deleteExpiredInvites = `-- name: DeleteExpiredInvites :exec
+DELETE FROM invites WHERE expires_at < now()
+`
+
+func (q *Queries) DeleteExpiredInvites(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteExpiredInvites)
+	return err
+}
+
+const deleteExpiredSessions = `-- name: DeleteExpiredSessions :exec
+DELETE FROM sessions WHERE expires_at < now()
+`
+
+func (q *Queries) DeleteExpiredSessions(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteExpiredSessions)
+	return err
+}
+
 const deleteGoal = `-- name: DeleteGoal :execrows
 DELETE FROM goals WHERE household_id = $1 AND id = $2
 `
@@ -303,6 +341,15 @@ DELETE FROM sessions WHERE token_hash = $1
 
 func (q *Queries) DeleteSession(ctx context.Context, tokenHash []byte) error {
 	_, err := q.db.Exec(ctx, deleteSession, tokenHash)
+	return err
+}
+
+const deleteStaleRateLimits = `-- name: DeleteStaleRateLimits :exec
+DELETE FROM rate_limits WHERE full_at < now()
+`
+
+func (q *Queries) DeleteStaleRateLimits(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteStaleRateLimits)
 	return err
 }
 
@@ -1029,6 +1076,15 @@ func (q *Queries) PassOnOwnership(ctx context.Context, arg PassOnOwnershipParams
 	return result.RowsAffected(), nil
 }
 
+const recordBackup = `-- name: RecordBackup :exec
+INSERT INTO backup_runs (bytes) VALUES ($1)
+`
+
+func (q *Queries) RecordBackup(ctx context.Context, bytes int64) error {
+	_, err := q.db.Exec(ctx, recordBackup, bytes)
+	return err
+}
+
 const releaseSeat = `-- name: ReleaseSeat :exec
 UPDATE members SET user_id = NULL, name = '', net_pay_pence = 0, contribution_pence = 0
 WHERE household_id = $1 AND slot = $2::smallint
@@ -1223,6 +1279,27 @@ func (q *Queries) SpentByLedger(ctx context.Context, arg SpentByLedgerParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const takeAttempt = `-- name: TakeAttempt :execrows
+INSERT INTO rate_limits AS r (key, full_at) VALUES ($1, now() + make_interval(secs => $2::float8))
+ON CONFLICT (key) DO UPDATE SET full_at = greatest(r.full_at, now()) + make_interval(secs => $2::float8)
+WHERE greatest(r.full_at, now()) + make_interval(secs => $2::float8) <= now() + make_interval(secs => $3::float8)
+`
+
+type TakeAttemptParams struct {
+	Key       string
+	EverySecs float64
+	BurstSecs float64
+}
+
+// One row when the attempt is allowed, none when the key has used its burst. Refused attempts don't push the wait back.
+func (q *Queries) TakeAttempt(ctx context.Context, arg TakeAttemptParams) (int64, error) {
+	result, err := q.db.Exec(ctx, takeAttempt, arg.Key, arg.EverySecs, arg.BurstSecs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const takeInvite = `-- name: TakeInvite :one

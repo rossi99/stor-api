@@ -91,7 +91,7 @@ func setupWith(t *testing.T, cfg Config) (client, *pgxpool.Pool) {
 	if err := store.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `TRUNCATE users, households CASCADE`); err != nil {
+	if _, err := pool.Exec(ctx, `TRUNCATE users, households, rate_limits, backup_runs CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(New(pool, cfg))

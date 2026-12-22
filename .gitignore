@@ -1,2 +1,6 @@
 # VSCode things
 .DS_Store
+# Build output and secrets
+/server
+.env*
+.vercel

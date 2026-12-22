@@ -5,7 +5,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
-	"sort"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,16 +17,29 @@ var migrations embed.FS
 // Migrate applies each unapplied migration in name order, one transaction per file.
 // Forward-only: undo a migration by writing a new one.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	if _, err := pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
-		version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
-		return err
-	}
 	names, err := fs.Glob(migrations, "migrations/*.sql")
 	if err != nil {
 		return err
 	}
-	sort.Strings(names)
-	for _, name := range names {
+	return MigrateOnly(ctx, pool, names)
+}
+
+// MigrateOnly applies just the named migrations, for restoring data that is older than the current schema.
+func MigrateOnly(ctx context.Context, pool *pgxpool.Pool, names []string) error {
+	if _, err := pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
+		return err
+	}
+	// One query settles the usual case, since a hosted process starts often and rarely has anything to apply.
+	rows, _ := pool.Query(ctx, `SELECT version FROM schema_migrations`)
+	applied, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(slices.Values(names)) {
+		if slices.Contains(applied, name) {
+			continue
+		}
 		sql, err := migrations.ReadFile(name)
 		if err != nil {
 			return err

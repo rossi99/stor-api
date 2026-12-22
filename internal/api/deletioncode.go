@@ -24,20 +24,6 @@ const (
 	deletionCodeMaxAttempts = 5
 )
 
-// mailer sends the one-time deletion code to the account's email address.
-type mailer interface {
-	sendDeletionCode(ctx context.Context, userID pgtype.UUID, email, code string) error
-}
-
-// logMailer stands in for a real email provider: it writes the code to the log so the flow can be tried locally.
-// shortcut: logs a one-time code (and no address), only fit for development; swap for a provider before release (RCDEV).
-type logMailer struct{}
-
-func (logMailer) sendDeletionCode(_ context.Context, userID pgtype.UUID, _ string, code string) error {
-	slog.Info("deletion code (dev mailer)", "user", fmt.Sprintf("%x", userID.Bytes), "code", code)
-	return nil
-}
-
 func hashDeletionCode(userID pgtype.UUID, code string) []byte {
 	sum := sha256.Sum256(append(userID.Bytes[:], code...))
 	return sum[:]
@@ -53,6 +39,11 @@ func (s *Server) requestDeletionCode(w http.ResponseWriter, r *http.Request, v v
 	}
 	if creds.PasswordHash.Valid {
 		fail(w, http.StatusBadRequest, "this account confirms with its password")
+		return
+	}
+	if s.mail == nil {
+		slog.Error("deletion code asked for, but no mail server is set")
+		fail(w, http.StatusServiceUnavailable, "email isn't available")
 		return
 	}
 	email, err := s.q.GetUserEmail(r.Context(), v.user)

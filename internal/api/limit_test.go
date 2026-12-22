@@ -2,27 +2,88 @@ package api
 
 import (
 	"context"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"rossi99/stor/internal/store"
 )
 
 func TestLimiter(t *testing.T) {
-	clock := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	l := newLimiter(2, time.Minute)
-	l.now = func() time.Time { return clock }
-	if !l.allow("a") || !l.allow("a") || l.allow("a") {
+	_, pool := setup(t)
+	ctx := context.Background()
+	l := &limiter{q: store.New(pool), name: "test", burst: 2, every: time.Minute}
+	allow := func(l *limiter, key string) bool {
+		ok, err := l.allow(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	pass := func(interval string) {
+		if _, err := pool.Exec(ctx, `UPDATE rate_limits SET full_at = full_at - $1::text::interval`, interval); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !allow(l, "a") || !allow(l, "a") || allow(l, "a") {
 		t.Fatal("a burst of 2 should allow exactly two")
 	}
-	if !l.allow("b") {
+	if !allow(l, "b") {
 		t.Fatal("keys are limited separately")
 	}
-	clock = clock.Add(30 * time.Second)
-	if l.allow("a") {
+	if other := (&limiter{q: l.q, name: "other", burst: 2, every: time.Minute}); !allow(other, "a") {
+		t.Fatal("limiters are separate")
+	}
+	if another := (&limiter{q: l.q, name: "test", burst: 2, every: time.Minute}); allow(another, "a") {
+		t.Fatal("a second process should share the count")
+	}
+	pass("30 seconds")
+	if allow(l, "a") {
 		t.Fatal("half a refill is not a request")
 	}
-	clock = clock.Add(31 * time.Second)
-	if !l.allow("a") || l.allow("a") {
+	pass("31 seconds")
+	if !allow(l, "a") || allow(l, "a") {
 		t.Fatal("one refill per minute")
+	}
+}
+
+func TestLimiterHoldsUnderConcurrency(t *testing.T) {
+	_, pool := setup(t)
+	l := &limiter{q: store.New(pool), name: "test", burst: 5, every: time.Hour}
+	var allowed atomic.Int32
+	var wg sync.WaitGroup
+	for range 40 {
+		wg.Go(func() {
+			if ok, err := l.allow(context.Background(), "a"); err != nil {
+				t.Error(err)
+			} else if ok {
+				allowed.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if allowed.Load() != 5 {
+		t.Fatalf("allowed %d of a burst of 5", allowed.Load())
+	}
+}
+
+func TestClientAddress(t *testing.T) {
+	for _, tc := range []struct{ header, remote, forwarded, want string }{
+		{"", "192.0.2.1:99", "203.0.113.9", "192.0.2.1"}, // no trusted proxy, so the header is the caller's own claim
+		{"X-Real-Ip", "10.0.0.1:99", "203.0.113.9", "203.0.113.9"},
+		{"X-Real-Ip", "10.0.0.1:99", "", "10.0.0.1"},
+		{"X-Real-Ip", "10.0.0.1:99", "nonsense", "unknown"},
+		{"X-Real-Ip", "10.0.0.1:99", "::ffff:203.0.113.9", "203.0.113.9"},
+		{"X-Real-Ip", "10.0.0.1:99", "2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = tc.remote
+		r.Header.Set("X-Real-Ip", tc.forwarded)
+		if got := (&Server{clientIPHeader: tc.header}).clientAddress(r); got != tc.want {
+			t.Errorf("%+v: got %s", tc, got)
+		}
 	}
 }
 

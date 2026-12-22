@@ -11,12 +11,18 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"rossi99/stor/internal/api"
+	"rossi99/stor/internal/backup"
 	"rossi99/stor/internal/store"
 )
 
 func main() {
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	database := os.Getenv("DATABASE_URL")
+	if database == "" {
+		slog.Error("DATABASE_URL is not set")
+		os.Exit(1)
+	}
+	pool, err := pgxpool.New(ctx, database)
 	if err != nil {
 		slog.Error("database config", "err", err)
 		os.Exit(1)
@@ -30,6 +36,13 @@ func main() {
 		AppleBundleID:  os.Getenv("APPLE_BUNDLE_ID"),
 		AppleTeamID:    os.Getenv("APPLE_TEAM_ID"),
 		AppleKeyID:     os.Getenv("APPLE_KEY_ID"),
+		ClientIPHeader: os.Getenv("CLIENT_IP_HEADER"),
+		CronSecret:     os.Getenv("CRON_SECRET"),
+		Backups:        backup.Blob{Token: os.Getenv("BLOB_READ_WRITE_TOKEN")},
+		LogMail:        os.Getenv("LOG_MAIL") == "1",
+	}
+	if smtp := os.Getenv("SMTP_ADDR"); smtp != "" {
+		cfg.Mail = &api.SMTP{Addr: smtp, User: os.Getenv("SMTP_USER"), Password: os.Getenv("SMTP_PASSWORD"), From: os.Getenv("SMTP_FROM")}
 	}
 	if pemText := os.Getenv("APPLE_PRIVATE_KEY"); pemText != "" {
 		if cfg.AppleBundleID == "" || cfg.AppleTeamID == "" || cfg.AppleKeyID == "" {
@@ -42,7 +55,7 @@ func main() {
 		}
 	}
 	addr := ":" + cmp.Or(os.Getenv("PORT"), "8080")
-	srv := &http.Server{Addr: addr, Handler: api.New(pool, cfg), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: api.New(pool, cfg), ReadTimeout: 15 * time.Second}
 	slog.Info("listening", "addr", addr)
 	if err := srv.ListenAndServe(); err != nil {
 		slog.Error("server stopped", "err", err)

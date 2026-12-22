@@ -10,10 +10,11 @@ local_resource(
 
 local_resource(
     'api',
-    serve_cmd='go run ./cmd/stor',
+    serve_cmd='go run ./cmd/server',
     serve_env={
         'DATABASE_URL': 'postgres://stor:stor_dev_password@localhost:5433/stor?sslmode=disable',
         'PORT': '8080',
+        'LOG_MAIL': '1',
     },
     deps=['cmd', 'internal', 'go.mod', 'go.sum'],
     resource_deps=['db', 'sqlc'],
