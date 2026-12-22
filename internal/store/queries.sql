@@ -36,10 +36,11 @@ JOIN households h ON h.id = m.household_id
 WHERE s.token_hash = $1 AND s.expires_at > now();
 
 -- name: GetSessionMember :one
-SELECT m.household_id, m.slot, s.user_id,
+SELECT m.household_id, m.slot, s.user_id, h.owner_slot,
        (SELECT count(*) FROM members o WHERE o.household_id = m.household_id)::smallint AS size
 FROM sessions s
 JOIN members m ON m.user_id = s.user_id
+JOIN households h ON h.id = m.household_id
 WHERE s.token_hash = $1 AND s.expires_at > now();
 
 -- name: GetMemberByUser :one
@@ -79,7 +80,8 @@ UPDATE members SET user_id = $3 WHERE household_id = $1 AND slot = $2;
 SELECT NOT EXISTS (SELECT 1 FROM members m WHERE m.household_id = $1 AND m.slot <> @slot::smallint AND m.user_id IS NOT NULL)
    AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.household_id = $1)
    AND NOT EXISTS (SELECT 1 FROM goals g WHERE g.household_id = $1)
-   AND NOT EXISTS (SELECT 1 FROM bills b WHERE b.household_id = $1);
+   AND NOT EXISTS (SELECT 1 FROM bills b WHERE b.household_id = $1)
+   AND NOT EXISTS (SELECT 1 FROM envelopes e WHERE e.household_id = $1);
 
 -- name: DeleteHousehold :exec
 DELETE FROM households WHERE id = $1;
@@ -101,6 +103,40 @@ GROUP BY ledger_slot;
 -- name: ListGoals :many
 SELECT id, name, saved_pence, target_pence, monthly_pence, note
 FROM goals WHERE household_id = $1 ORDER BY name;
+
+-- name: CountOtherGoals :one
+SELECT count(*) FROM goals WHERE household_id = $1 AND id <> $2;
+
+-- name: InsertGoal :exec
+INSERT INTO goals (household_id, id, name, saved_pence, target_pence, monthly_pence, note)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (household_id, id) DO NOTHING;
+
+-- name: ListVisibleEnvelopes :many
+-- The joint pot's and the viewer's own envelopes. since is three months before month, and has_history says the
+-- ledger was in use before used_by; a newer ledger's three-month average would read low.
+SELECT e.ledger_slot, e.name, e.budget_pence,
+       coalesce(sum(-t.amount_pence) FILTER (WHERE t.occurred_at >= @month::timestamptz), 0)::bigint AS spent_pence,
+       count(t.id) FILTER (WHERE t.occurred_at >= @month::timestamptz) AS payments,
+       coalesce(sum(-t.amount_pence) FILTER (WHERE t.occurred_at < @month::timestamptz), 0)::bigint AS earlier_pence,
+       EXISTS (SELECT 1 FROM transactions h WHERE h.household_id = e.household_id AND h.ledger_slot = e.ledger_slot
+               AND h.occurred_at < @used_by::timestamptz) AS has_history
+FROM envelopes e
+LEFT JOIN transactions t ON t.household_id = e.household_id AND t.ledger_slot = e.ledger_slot AND t.category = e.name
+    AND t.amount_pence < 0 AND t.occurred_at >= @since::timestamptz
+WHERE e.household_id = $1 AND e.ledger_slot IN (0, @viewer_slot::smallint)
+GROUP BY e.household_id, e.ledger_slot, e.name
+ORDER BY e.created_at, e.name;
+
+-- name: CountOtherEnvelopes :one
+SELECT count(*) FROM envelopes WHERE household_id = $1 AND NOT (ledger_slot = $2 AND name = $3);
+
+-- name: UpsertEnvelope :exec
+INSERT INTO envelopes (household_id, ledger_slot, name, budget_pence) VALUES ($1, $2, $3, $4)
+ON CONFLICT (household_id, ledger_slot, name) DO UPDATE SET budget_pence = EXCLUDED.budget_pence;
+
+-- name: DeleteEnvelope :exec
+DELETE FROM envelopes WHERE household_id = $1 AND ledger_slot = $2 AND name = $3;
 
 -- name: InsertTransaction :exec
 INSERT INTO transactions (household_id, id, occurred_at, title, category, amount_pence,
@@ -209,6 +245,9 @@ DELETE FROM bills WHERE household_id = $1 AND paid_from = @slot::smallint;
 -- name: DeletePersonalTransactions :exec
 DELETE FROM transactions WHERE household_id = $1 AND ledger_slot = @slot::smallint;
 
+-- name: DeletePersonalEnvelopes :exec
+DELETE FROM envelopes WHERE household_id = $1 AND ledger_slot = @slot::smallint;
+
 -- name: ForgetActorName :exec
 -- Joint spending stays with the household, without the departing member's name on it.
 UPDATE transactions SET actor_name = NULL WHERE household_id = $1 AND actor_slot = @slot::smallint;
@@ -216,6 +255,20 @@ UPDATE transactions SET actor_name = NULL WHERE household_id = $1 AND actor_slot
 -- name: ReleaseSeat :exec
 UPDATE members SET user_id = NULL, name = '', net_pay_pence = 0, contribution_pence = 0
 WHERE household_id = $1 AND slot = @slot::smallint;
+
+-- name: PassOnOwnership :execrows
+-- Run after ReleaseSeat: a departing owner's household goes to the lowest seat that still has an account.
+UPDATE households SET owner_slot = (SELECT min(m.slot) FROM members m WHERE m.household_id = $1 AND m.user_id IS NOT NULL)
+WHERE id = $1 AND owner_slot = @slot::smallint;
+
+-- name: DeleteInvite :exec
+DELETE FROM invites WHERE household_id = $1;
+
+-- name: ClearTicksFrom :exec
+DELETE FROM transfer_ticks WHERE household_id = $1 AND month >= $2;
+
+-- name: ClearTicksForKeysFrom :exec
+DELETE FROM transfer_ticks WHERE household_id = $1 AND month >= $2 AND key = ANY(@keys::text[]);
 
 -- name: GetBillPaidFrom :one
 SELECT paid_from FROM bills WHERE household_id = $1 AND id = $2;

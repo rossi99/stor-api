@@ -33,6 +33,14 @@ type DeletionCode struct {
 	SentAt    pgtype.Timestamptz
 }
 
+type Envelope struct {
+	HouseholdID pgtype.UUID
+	LedgerSlot  int16
+	Name        string
+	BudgetPence int64
+	CreatedAt   pgtype.Timestamptz
+}
+
 type Goal struct {
 	HouseholdID  pgtype.UUID
 	ID           string
@@ -52,6 +60,7 @@ type Household struct {
 	SavingPct           int32
 	LoanAllocationPence int64
 	CashCapPence        pgtype.Int8
+	OwnerSlot           int16
 }
 
 type Identity struct {

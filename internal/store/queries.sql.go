@@ -42,6 +42,35 @@ func (q *Queries) ClaimSeat(ctx context.Context, arg ClaimSeatParams) error {
 	return err
 }
 
+const clearTicksForKeysFrom = `-- name: ClearTicksForKeysFrom :exec
+DELETE FROM transfer_ticks WHERE household_id = $1 AND month >= $2 AND key = ANY($3::text[])
+`
+
+type ClearTicksForKeysFromParams struct {
+	HouseholdID pgtype.UUID
+	Month       pgtype.Date
+	Keys        []string
+}
+
+func (q *Queries) ClearTicksForKeysFrom(ctx context.Context, arg ClearTicksForKeysFromParams) error {
+	_, err := q.db.Exec(ctx, clearTicksForKeysFrom, arg.HouseholdID, arg.Month, arg.Keys)
+	return err
+}
+
+const clearTicksFrom = `-- name: ClearTicksFrom :exec
+DELETE FROM transfer_ticks WHERE household_id = $1 AND month >= $2
+`
+
+type ClearTicksFromParams struct {
+	HouseholdID pgtype.UUID
+	Month       pgtype.Date
+}
+
+func (q *Queries) ClearTicksFrom(ctx context.Context, arg ClearTicksFromParams) error {
+	_, err := q.db.Exec(ctx, clearTicksFrom, arg.HouseholdID, arg.Month)
+	return err
+}
+
 const completeSetup = `-- name: CompleteSetup :exec
 UPDATE households SET setup_complete = true WHERE id = $1
 `
@@ -69,6 +98,39 @@ UPDATE deletion_codes SET attempts = attempts + 1 WHERE user_id = $1
 func (q *Queries) CountDeletionCodeAttempt(ctx context.Context, userID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, countDeletionCodeAttempt, userID)
 	return err
+}
+
+const countOtherEnvelopes = `-- name: CountOtherEnvelopes :one
+SELECT count(*) FROM envelopes WHERE household_id = $1 AND NOT (ledger_slot = $2 AND name = $3)
+`
+
+type CountOtherEnvelopesParams struct {
+	HouseholdID pgtype.UUID
+	LedgerSlot  int16
+	Name        string
+}
+
+func (q *Queries) CountOtherEnvelopes(ctx context.Context, arg CountOtherEnvelopesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOtherEnvelopes, arg.HouseholdID, arg.LedgerSlot, arg.Name)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countOtherGoals = `-- name: CountOtherGoals :one
+SELECT count(*) FROM goals WHERE household_id = $1 AND id <> $2
+`
+
+type CountOtherGoalsParams struct {
+	HouseholdID pgtype.UUID
+	ID          string
+}
+
+func (q *Queries) CountOtherGoals(ctx context.Context, arg CountOtherGoalsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOtherGoals, arg.HouseholdID, arg.ID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const createHousehold = `-- name: CreateHousehold :one
@@ -170,12 +232,36 @@ func (q *Queries) DeleteDeletionCode(ctx context.Context, userID pgtype.UUID) er
 	return err
 }
 
+const deleteEnvelope = `-- name: DeleteEnvelope :exec
+DELETE FROM envelopes WHERE household_id = $1 AND ledger_slot = $2 AND name = $3
+`
+
+type DeleteEnvelopeParams struct {
+	HouseholdID pgtype.UUID
+	LedgerSlot  int16
+	Name        string
+}
+
+func (q *Queries) DeleteEnvelope(ctx context.Context, arg DeleteEnvelopeParams) error {
+	_, err := q.db.Exec(ctx, deleteEnvelope, arg.HouseholdID, arg.LedgerSlot, arg.Name)
+	return err
+}
+
 const deleteHousehold = `-- name: DeleteHousehold :exec
 DELETE FROM households WHERE id = $1
 `
 
 func (q *Queries) DeleteHousehold(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, deleteHousehold, id)
+	return err
+}
+
+const deleteInvite = `-- name: DeleteInvite :exec
+DELETE FROM invites WHERE household_id = $1
+`
+
+func (q *Queries) DeleteInvite(ctx context.Context, householdID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteInvite, householdID)
 	return err
 }
 
@@ -204,6 +290,20 @@ type DeletePersonalBillsParams struct {
 
 func (q *Queries) DeletePersonalBills(ctx context.Context, arg DeletePersonalBillsParams) error {
 	_, err := q.db.Exec(ctx, deletePersonalBills, arg.HouseholdID, arg.Slot)
+	return err
+}
+
+const deletePersonalEnvelopes = `-- name: DeletePersonalEnvelopes :exec
+DELETE FROM envelopes WHERE household_id = $1 AND ledger_slot = $2::smallint
+`
+
+type DeletePersonalEnvelopesParams struct {
+	HouseholdID pgtype.UUID
+	Slot        int16
+}
+
+func (q *Queries) DeletePersonalEnvelopes(ctx context.Context, arg DeletePersonalEnvelopesParams) error {
+	_, err := q.db.Exec(ctx, deletePersonalEnvelopes, arg.HouseholdID, arg.Slot)
 	return err
 }
 
@@ -367,10 +467,11 @@ func (q *Queries) GetMemberByUser(ctx context.Context, userID pgtype.UUID) (GetM
 }
 
 const getSessionMember = `-- name: GetSessionMember :one
-SELECT m.household_id, m.slot, s.user_id,
+SELECT m.household_id, m.slot, s.user_id, h.owner_slot,
        (SELECT count(*) FROM members o WHERE o.household_id = m.household_id)::smallint AS size
 FROM sessions s
 JOIN members m ON m.user_id = s.user_id
+JOIN households h ON h.id = m.household_id
 WHERE s.token_hash = $1 AND s.expires_at > now()
 `
 
@@ -378,6 +479,7 @@ type GetSessionMemberRow struct {
 	HouseholdID pgtype.UUID
 	Slot        int16
 	UserID      pgtype.UUID
+	OwnerSlot   int16
 	Size        int16
 }
 
@@ -388,6 +490,7 @@ func (q *Queries) GetSessionMember(ctx context.Context, tokenHash []byte) (GetSe
 		&i.HouseholdID,
 		&i.Slot,
 		&i.UserID,
+		&i.OwnerSlot,
 		&i.Size,
 	)
 	return i, err
@@ -503,6 +606,7 @@ SELECT NOT EXISTS (SELECT 1 FROM members m WHERE m.household_id = $1 AND m.slot 
    AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.household_id = $1)
    AND NOT EXISTS (SELECT 1 FROM goals g WHERE g.household_id = $1)
    AND NOT EXISTS (SELECT 1 FROM bills b WHERE b.household_id = $1)
+   AND NOT EXISTS (SELECT 1 FROM envelopes e WHERE e.household_id = $1)
 `
 
 type HouseholdIsDisposableParams struct {
@@ -516,6 +620,35 @@ func (q *Queries) HouseholdIsDisposable(ctx context.Context, arg HouseholdIsDisp
 	var column_1 pgtype.Bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const insertGoal = `-- name: InsertGoal :exec
+INSERT INTO goals (household_id, id, name, saved_pence, target_pence, monthly_pence, note)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (household_id, id) DO NOTHING
+`
+
+type InsertGoalParams struct {
+	HouseholdID  pgtype.UUID
+	ID           string
+	Name         string
+	SavedPence   int64
+	TargetPence  int64
+	MonthlyPence int64
+	Note         string
+}
+
+func (q *Queries) InsertGoal(ctx context.Context, arg InsertGoalParams) error {
+	_, err := q.db.Exec(ctx, insertGoal,
+		arg.HouseholdID,
+		arg.ID,
+		arg.Name,
+		arg.SavedPence,
+		arg.TargetPence,
+		arg.MonthlyPence,
+		arg.Note,
+	)
+	return err
 }
 
 const insertTransaction = `-- name: InsertTransaction :exec
@@ -721,6 +854,75 @@ func (q *Queries) ListTicks(ctx context.Context, arg ListTicksParams) ([]string,
 	return items, nil
 }
 
+const listVisibleEnvelopes = `-- name: ListVisibleEnvelopes :many
+SELECT e.ledger_slot, e.name, e.budget_pence,
+       coalesce(sum(-t.amount_pence) FILTER (WHERE t.occurred_at >= $2::timestamptz), 0)::bigint AS spent_pence,
+       count(t.id) FILTER (WHERE t.occurred_at >= $2::timestamptz) AS payments,
+       coalesce(sum(-t.amount_pence) FILTER (WHERE t.occurred_at < $2::timestamptz), 0)::bigint AS earlier_pence,
+       EXISTS (SELECT 1 FROM transactions h WHERE h.household_id = e.household_id AND h.ledger_slot = e.ledger_slot
+               AND h.occurred_at < $3::timestamptz) AS has_history
+FROM envelopes e
+LEFT JOIN transactions t ON t.household_id = e.household_id AND t.ledger_slot = e.ledger_slot AND t.category = e.name
+    AND t.amount_pence < 0 AND t.occurred_at >= $4::timestamptz
+WHERE e.household_id = $1 AND e.ledger_slot IN (0, $5::smallint)
+GROUP BY e.household_id, e.ledger_slot, e.name
+ORDER BY e.created_at, e.name
+`
+
+type ListVisibleEnvelopesParams struct {
+	HouseholdID pgtype.UUID
+	Month       pgtype.Timestamptz
+	UsedBy      pgtype.Timestamptz
+	Since       pgtype.Timestamptz
+	ViewerSlot  int16
+}
+
+type ListVisibleEnvelopesRow struct {
+	LedgerSlot   int16
+	Name         string
+	BudgetPence  int64
+	SpentPence   int64
+	Payments     int64
+	EarlierPence int64
+	HasHistory   bool
+}
+
+// The joint pot's and the viewer's own envelopes. since is three months before month, and has_history says the
+// ledger was in use before used_by; a newer ledger's three-month average would read low.
+func (q *Queries) ListVisibleEnvelopes(ctx context.Context, arg ListVisibleEnvelopesParams) ([]ListVisibleEnvelopesRow, error) {
+	rows, err := q.db.Query(ctx, listVisibleEnvelopes,
+		arg.HouseholdID,
+		arg.Month,
+		arg.UsedBy,
+		arg.Since,
+		arg.ViewerSlot,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListVisibleEnvelopesRow
+	for rows.Next() {
+		var i ListVisibleEnvelopesRow
+		if err := rows.Scan(
+			&i.LedgerSlot,
+			&i.Name,
+			&i.BudgetPence,
+			&i.SpentPence,
+			&i.Payments,
+			&i.EarlierPence,
+			&i.HasHistory,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVisibleTransactions = `-- name: ListVisibleTransactions :many
 SELECT id, occurred_at, title, category, amount_pence, actor_slot, actor_name,
        ledger_slot, tag, split_percent, monogram
@@ -835,6 +1037,25 @@ func (q *Queries) OtherAccountsInHousehold(ctx context.Context, arg OtherAccount
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const passOnOwnership = `-- name: PassOnOwnership :execrows
+UPDATE households SET owner_slot = (SELECT min(m.slot) FROM members m WHERE m.household_id = $1 AND m.user_id IS NOT NULL)
+WHERE id = $1 AND owner_slot = $2::smallint
+`
+
+type PassOnOwnershipParams struct {
+	HouseholdID pgtype.UUID
+	Slot        int16
+}
+
+// Run after ReleaseSeat: a departing owner's household goes to the lowest seat that still has an account.
+func (q *Queries) PassOnOwnership(ctx context.Context, arg PassOnOwnershipParams) (int64, error) {
+	result, err := q.db.Exec(ctx, passOnOwnership, arg.HouseholdID, arg.Slot)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const releaseSeat = `-- name: ReleaseSeat :exec
@@ -1092,6 +1313,28 @@ func (q *Queries) UpsertBill(ctx context.Context, arg UpsertBillParams) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const upsertEnvelope = `-- name: UpsertEnvelope :exec
+INSERT INTO envelopes (household_id, ledger_slot, name, budget_pence) VALUES ($1, $2, $3, $4)
+ON CONFLICT (household_id, ledger_slot, name) DO UPDATE SET budget_pence = EXCLUDED.budget_pence
+`
+
+type UpsertEnvelopeParams struct {
+	HouseholdID pgtype.UUID
+	LedgerSlot  int16
+	Name        string
+	BudgetPence int64
+}
+
+func (q *Queries) UpsertEnvelope(ctx context.Context, arg UpsertEnvelopeParams) error {
+	_, err := q.db.Exec(ctx, upsertEnvelope,
+		arg.HouseholdID,
+		arg.LedgerSlot,
+		arg.Name,
+		arg.BudgetPence,
+	)
+	return err
 }
 
 const upsertInvite = `-- name: UpsertInvite :exec
