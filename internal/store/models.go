@@ -93,6 +93,14 @@ type Session struct {
 	ExpiresAt pgtype.Timestamptz
 }
 
+type SignUpCode struct {
+	Email     string
+	CodeHash  []byte
+	ExpiresAt pgtype.Timestamptz
+	Attempts  int32
+	SentAt    pgtype.Timestamptz
+}
+
 type Transaction struct {
 	HouseholdID  pgtype.UUID
 	ID           string

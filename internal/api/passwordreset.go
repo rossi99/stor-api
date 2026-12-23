@@ -11,8 +11,8 @@ import (
 	"rossi99/stor/internal/store"
 )
 
-// Longer than a deletion code, because anyone can ask for a reset without signing in.
-const resetCodeDigits = 8
+// Longer than a deletion code, because anyone can ask for a sign-up or reset code without signing in.
+const openCodeDigits = 8
 
 // requestPasswordReset emails a code to a password account. Any other email gets the same 204 and no email.
 func (s *Server) requestPasswordReset(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +38,7 @@ func (s *Server) requestPasswordReset(w http.ResponseWriter, r *http.Request) {
 		internal(w, r, err)
 		return
 	}
-	ok, err := s.resets.allow(r.Context(), user.ID.String())
+	ok, err := s.codes.allow(r.Context(), user.ID.String())
 	if err != nil {
 		internal(w, r, err)
 		return
@@ -47,15 +47,12 @@ func (s *Server) requestPasswordReset(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusTooManyRequests, "too many codes sent, try again later")
 		return
 	}
-	s.emailCode(w, r, user.ID, c.Email, resetEmail, resetCodeDigits)
+	s.emailCode(w, r, user.ID, c.Email, resetEmail, openCodeDigits)
 }
 
 // resetPassword swaps the emailed code for a new password, signs out every device and signs this one in.
 func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		credentials
-		Code string `json:"code"`
-	}
+	var body codedCredentials
 	if !decode(w, r, &body) {
 		return
 	}

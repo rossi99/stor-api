@@ -68,13 +68,11 @@ func (s *Server) emailCode(w http.ResponseWriter, r *http.Request, userID pgtype
 		fail(w, http.StatusTooManyRequests, "a code was just sent, wait a minute")
 		return
 	}
-	limit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(digits)), nil)
-	n, err := rand.Int(rand.Reader, limit)
+	code, err := newCode(digits)
 	if err != nil {
 		internal(w, r, err)
 		return
 	}
-	code := fmt.Sprintf("%0*d", digits, n.Int64())
 	err = s.q.SaveDeletionCode(r.Context(), store.SaveDeletionCodeParams{
 		UserID: userID, CodeHash: hashDeletionCode(userID, code),
 		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(deletionCodeTTL), Valid: true},
@@ -87,6 +85,15 @@ func (s *Server) emailCode(w http.ResponseWriter, r *http.Request, userID pgtype
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func newCode(digits int) (string, error) {
+	limit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(digits)), nil)
+	n, err := rand.Int(rand.Reader, limit)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%0*d", digits, n.Int64()), nil
 }
 
 // checkDeletionCode reports whether code is the account's live code. A wrong guess uses one of five attempts,

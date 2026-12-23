@@ -25,13 +25,13 @@ Set these for the **Production** environment only.
 | `CRON_SECRET` | Random; Vercel sends it when it starts the nightly job |
 | `BLOB_READ_WRITE_TOKEN` | Set by Vercel when the private store is connected |
 | `GOOGLE_CLIENT_ID` | The app's iOS client ID |
-| `SMTP_ADDR`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Any mail provider, port 587 (see Email). Without them, password reset and deletion codes answer 503 |
+| `SMTP_ADDR`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Any mail provider, port 587 (see Email). Without them, email sign-up, password reset and deletion codes answer 503 |
 
 Never set `LOG_MAIL` here: it writes one-time codes to the log.
 
 ## Email
 
-Password reset, and deleting an Apple or Google account, email a code. A separate Gmail account sends them for free and needs no domain. People see its address as the sender.
+Signing up by email, resetting a password and deleting an Apple or Google account each email a code. A separate Gmail account sends them for free and needs no domain. People see its address as the sender.
 
 1. Make a Gmail account for Stór and turn on 2-Step Verification.
 2. Create an app password at https://myaccount.google.com/apppasswords.

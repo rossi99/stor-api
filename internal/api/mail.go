@@ -20,6 +20,8 @@ type codeEmail struct{ subject, purpose, warning string }
 var (
 	deletionEmail = codeEmail{"Your Stór deletion code", "delete your Stór account",
 		"If this wasn't you, ignore this email and check who can use your Apple or Google account."}
+	signUpEmail = codeEmail{"Your Stór sign-up code", "finish signing up to Stór",
+		"If this wasn't you, ignore this email and never share the code. No account has been made."}
 	resetEmail = codeEmail{"Your Stór password code", "choose a new Stór password",
 		"If this wasn't you, ignore this email and never share the code. Your password hasn't changed."}
 )

@@ -32,7 +32,7 @@ func TestPasswordReset(t *testing.T) {
 
 	c.expect(204, "POST", "/auth/password/code", "", map[string]string{"email": " ANA@example.com"})
 	email, code := mail.last()
-	if email != "ana@example.com" || len(code) != resetCodeDigits {
+	if email != "ana@example.com" || len(code) != openCodeDigits {
 		t.Fatalf("emailed %q to %q", code, email)
 	}
 	c.expect(429, "POST", "/auth/password/code", "", map[string]string{"email": "ana@example.com"})

@@ -21,7 +21,7 @@ import (
 )
 
 // skipped tables hold short-lived state. Restoring them would revive signed-out sessions and used codes.
-var skipped = []string{"backup_runs", "deletion_codes", "invites", "rate_limits", "schema_migrations", "sessions"}
+var skipped = []string{"backup_runs", "deletion_codes", "invites", "rate_limits", "schema_migrations", "sessions", "sign_up_codes"}
 
 type manifest struct {
 	Migrations []string `json:"migrations"`

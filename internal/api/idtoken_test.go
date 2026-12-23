@@ -298,7 +298,7 @@ func TestProviderSignIn(t *testing.T) {
 	}
 
 	c.expect(401, "POST", "/auth/sign-in", "", map[string]string{"email": "ana@example.com", "password": ""})
-	c.expect(409, "POST", "/auth/sign-up", "", map[string]string{"email": "ana@example.com", "password": "password-1"})
+	c.expect(409, "POST", "/auth/sign-up", "", newAccount(c, "ana@example.com", "password-1"))
 	c.expect(409, "POST", "/auth/provider", "", provider("apple", f.token(appleClaims("a-1", "ana@example.com"))))
 	signUp(c, "sam@example.com")
 	c.expect(409, "POST", "/auth/provider", "", provider("google", f.token(googleClaims("g-2", "sam@example.com"))))

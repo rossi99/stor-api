@@ -227,6 +227,19 @@ UPDATE deletion_codes SET attempts = attempts + 1 WHERE user_id = $1;
 -- name: DeleteDeletionCode :exec
 DELETE FROM deletion_codes WHERE user_id = $1;
 
+-- name: SaveSignUpCode :execrows
+-- No row when the last code went out within the cooldown.
+INSERT INTO sign_up_codes AS c (email, code_hash, expires_at) VALUES (@email, @code_hash, @expires_at)
+ON CONFLICT (email) DO UPDATE SET code_hash = EXCLUDED.code_hash, expires_at = EXCLUDED.expires_at, attempts = 0, sent_at = now()
+WHERE c.sent_at <= now() - make_interval(secs => @cooldown_secs::float8);
+
+-- name: TrySignUpCode :one
+UPDATE sign_up_codes SET attempts = attempts + 1
+WHERE email = @email AND expires_at > now() AND attempts < @max_attempts::int RETURNING code_hash;
+
+-- name: DeleteExpiredSignUpCodes :exec
+DELETE FROM sign_up_codes WHERE expires_at < now();
+
 -- name: SetPassword :exec
 UPDATE users SET password_hash = $2 WHERE id = $1;
 

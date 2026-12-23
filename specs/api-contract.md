@@ -15,7 +15,8 @@ What the iOS app's `HTTPBackend` calls. The Swift models under `app/Stor/Models`
 | Method | Path | Body | Response |
 |---|---|---|---|
 | POST | `/auth/sign-in` | `{email, password}` | `AuthSession` |
-| POST | `/auth/sign-up` | `{email, password}` | `AuthSession` |
+| POST | `/auth/sign-up/code` | `{email}` | 204 |
+| POST | `/auth/sign-up` | `{email, code, password}` | `AuthSession` |
 | POST | `/auth/provider` | `{provider, idToken}` | 200 or 201 `AuthSession` |
 | POST | `/auth/email` | `{email}` | `{method}` |
 | POST | `/auth/password/code` | `{email}` | 204 |
@@ -49,6 +50,8 @@ What the iOS app's `HTTPBackend` calls. The Swift models under `app/Stor/Models`
 
 - `POST /auth/sign-out` revokes the bearer token (only that device's). The app forgets the token before calling it, so a failed revoke leaves the token valid until it expires.
 - `POST /auth/email` tells the app what to ask for next: `method` is `none` for an email with no account (ask for a new password), else `password`, `apple` or `google`. `400` for an invalid email. Rate-limited like sign-in.
+- `POST /auth/sign-up/code` emails a new 8-digit code to an address with no account, replacing any earlier one. The code expires after 10 minutes or five tries. `400` for an invalid email, `409` if it already has an account, `429` within a minute of the last code or past 5 codes (one more is allowed each hour), `503` while the API has no mail server set.
+- `POST /auth/sign-up` needs that code (`401` if wrong or expired), so every password account's email is known to be its owner's. `400` for a password outside 8 to 256 bytes, `409` if the email already has an account.
 - `POST /auth/password/code` (signed out) emails a new 8-digit code to a password account, replacing any earlier one. It works once, expires after 10 minutes and is spent by the fifth wrong guess. An email with no account, or an Apple or Google one, also gets 204 but no email. `400` for an invalid email, `429` within a minute of the last code or past 5 codes (one more is allowed each hour), `503` while the API has no mail server set.
 - `POST /auth/password` sets a new password (8 to 256 bytes, else `400`) with that code, ends every session the account had and returns a new one. `401` if the code is wrong, expired or already used.
 - `POST /auth/account/code` (signed in) emails a new 6-digit code to an Apple or Google account, replacing any earlier one. It works once, expires after 10 minutes and is spent by the fifth wrong guess. `400` for a password account, `429` within a minute of the last code. `503` while the API has no mail server set.

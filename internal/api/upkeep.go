@@ -19,6 +19,7 @@ func (s *Server) upkeep(w http.ResponseWriter, r *http.Request) {
 	backupErr := s.backUp(r.Context())
 	for _, clear := range []func(context.Context) error{
 		s.q.DeleteStaleRateLimits, s.q.DeleteExpiredSessions, s.q.DeleteExpiredInvites, s.q.DeleteExpiredDeletionCodes,
+		s.q.DeleteExpiredSignUpCodes,
 	} {
 		if err := clear(r.Context()); err != nil {
 			internal(w, r, err)
