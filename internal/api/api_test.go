@@ -253,6 +253,58 @@ func TestTransactionsIdempotentAndPrivate(t *testing.T) {
 	}
 }
 
+func TestTransactionLimits(t *testing.T) {
+	c, pool := setup(t)
+	ana, sam := signUp(c, "ana@example.com"), signUp(c, "sam@example.com")
+	c.expect(204, "POST", "/transactions", ana, txn("before-sam", "partner", -5))
+	join(c, sam, invite(c, ana))
+	c.expect(403, "POST", "/transactions", sam, txn("for-ana", "partner", -5))
+	c.expect(403, "POST", "/transactions", ana, txn("for-sam", "partner", -5))
+
+	with := func(key string, value any) map[string]any {
+		body := txn("odd", "joint", -5)
+		body[key] = value
+		return body
+	}
+	// 9999-12-31T23:59:59-23:00 is the year 10000 in UTC, which JSON can't carry back.
+	for _, date := range []string{"9999-12-31T23:59:59-23:00", "0000-01-01T00:00:00+23:00", "2100-01-01T00:00:00Z"} {
+		c.expect(400, "POST", "/transactions", sam, with("date", date))
+	}
+	for key, limit := range map[string]int{"title": 200, "category": 100, "tag": 100, "actorName": 100, "monogram": 16} {
+		c.expect(400, "POST", "/transactions", sam, with(key, strings.Repeat("é", limit+1)))
+	}
+	c.expect(204, "POST", "/transactions", sam, with("title", strings.Repeat("é", 200)))
+
+	if _, err := pool.Exec(context.Background(), `INSERT INTO transactions (household_id, id, occurred_at, title, category, amount_pence, ledger_slot, tag, monogram)
+		SELECT id, 'fill-' || n, now(), 't', 'c', -1, 0, '', 'm' FROM households, generate_series(1, $1::int) n`, maxTransactions); err != nil {
+		t.Fatal(err)
+	}
+	c.expect(409, "POST", "/transactions", sam, txn("one-more", "joint", -5))
+	c.expect(204, "POST", "/transactions", sam, with("title", "a retry is still fine"))
+}
+
+func TestResponsesAreNeverCached(t *testing.T) {
+	c, _ := setup(t)
+	for _, path := range []string{"/healthz", "/household", "/nowhere"} {
+		res, err := http.Get(c.url + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if got := res.Header.Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s: Cache-Control = %q", path, got)
+		}
+	}
+}
+
+func TestReplyNeverSendsAnEmptySuccess(t *testing.T) {
+	w := httptest.NewRecorder()
+	reply(w, http.StatusOK, time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))
+	if w.Code != http.StatusInternalServerError || w.Body.String() != `{"error":"internal error"}` {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
 func TestHouseholdSettings(t *testing.T) {
 	c, pool := setup(t)
 	token := signUp(c, "ana@example.com")

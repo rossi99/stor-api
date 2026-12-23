@@ -52,9 +52,10 @@ func TestDeletionCodeIsSpentByFiveWrongGuesses(t *testing.T) {
 	}
 	c.expect(401, "DELETE", "/auth/account", token, map[string]string{"code": code})
 	var left int
-	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM deletion_codes`).Scan(&left); err != nil || left != 0 {
-		t.Fatalf("a spent code should be removed: %d rows (%v)", left, err)
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM deletion_codes WHERE attempts > $1`, deletionCodeMaxAttempts).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("a spent code took another guess: %d rows (%v)", left, err)
 	}
+	c.expect(429, "POST", "/auth/account/code", token, nil)
 	c.expect(401, "GET", "/household", "", nil)
 	c.expect(200, "GET", "/household", token, nil)
 }

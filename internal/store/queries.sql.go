@@ -132,6 +132,38 @@ func (q *Queries) CountGoals(ctx context.Context, arg CountGoalsParams) (CountGo
 	return i, err
 }
 
+const countTicks = `-- name: CountTicks :one
+SELECT count(*) FROM transfer_ticks WHERE household_id = $1
+`
+
+func (q *Queries) CountTicks(ctx context.Context, householdID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countTicks, householdID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countTransactions = `-- name: CountTransactions :one
+SELECT count(*) AS total, (count(*) FILTER (WHERE id = $2))::int > 0 AS has_id FROM transactions WHERE household_id = $1
+`
+
+type CountTransactionsParams struct {
+	HouseholdID pgtype.UUID
+	ID          string
+}
+
+type CountTransactionsRow struct {
+	Total int64
+	HasID bool
+}
+
+func (q *Queries) CountTransactions(ctx context.Context, arg CountTransactionsParams) (CountTransactionsRow, error) {
+	row := q.db.QueryRow(ctx, countTransactions, arg.HouseholdID, arg.ID)
+	var i CountTransactionsRow
+	err := row.Scan(&i.Total, &i.HasID)
+	return i, err
+}
+
 const createHousehold = `-- name: CreateHousehold :one
 INSERT INTO households DEFAULT VALUES RETURNING id
 `
@@ -1192,6 +1224,22 @@ func (q *Queries) SaveSignUpCode(ctx context.Context, arg SaveSignUpCodeParams) 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const seatHasAccount = `-- name: SeatHasAccount :one
+SELECT EXISTS (SELECT 1 FROM members WHERE household_id = $1 AND slot = $2 AND user_id IS NOT NULL)
+`
+
+type SeatHasAccountParams struct {
+	HouseholdID pgtype.UUID
+	Slot        int16
+}
+
+func (q *Queries) SeatHasAccount(ctx context.Context, arg SeatHasAccountParams) (bool, error) {
+	row := q.db.QueryRow(ctx, seatHasAccount, arg.HouseholdID, arg.Slot)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const setBudgetSettings = `-- name: SetBudgetSettings :exec

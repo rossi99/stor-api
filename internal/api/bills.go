@@ -169,6 +169,9 @@ func planMonth(s string) (time.Time, bool) {
 	return month, err == nil
 }
 
+// maxTicks keeps one household from storing without limit; 60 transfers a month would take 27 years.
+const maxTicks = 20_000
+
 func (s *Server) setTransfer(w http.ResponseWriter, r *http.Request, v viewer) {
 	var body struct {
 		Month string `json:"month"`
@@ -180,13 +183,22 @@ func (s *Server) setTransfer(w http.ResponseWriter, r *http.Request, v viewer) {
 	}
 	month, ok := planMonth(body.Month)
 	kind, _, _ := strings.Cut(body.Key, ":")
-	if body.Month == "" || !ok || !slices.Contains([]string{"pay", "pot", "investing", "cash"}, kind) || len(body.Key) > 200 {
+	if body.Month == "" || !ok || !validYear(month) || !slices.Contains([]string{"pay", "pot", "investing", "cash"}, kind) || len(body.Key) > 200 {
 		fail(w, http.StatusBadRequest, "invalid transfer")
 		return
 	}
 	date := pgtype.Date{Time: month, Valid: true}
 	var err error
 	if body.Done {
+		var count int64
+		if count, err = s.q.CountTicks(r.Context(), v.household); err != nil {
+			internal(w, r, err)
+			return
+		}
+		if count >= maxTicks {
+			fail(w, http.StatusConflict, "too many transfers")
+			return
+		}
 		err = s.q.TickTransfer(r.Context(), store.TickTransferParams{HouseholdID: v.household, Month: date, Key: body.Key})
 	} else {
 		err = s.q.UntickTransfer(r.Context(), store.UntickTransferParams{HouseholdID: v.household, Month: date, Key: body.Key})
@@ -269,7 +281,7 @@ type forecastJSON struct {
 // the viewer's own listed: other members' cash-account bills show only as their totals.
 func (s *Server) getPlan(w http.ResponseWriter, r *http.Request, v viewer) {
 	month, ok := planMonth(r.URL.Query().Get("month"))
-	if !ok {
+	if !ok || !validYear(month) {
 		fail(w, http.StatusBadRequest, "month must be YYYY-MM")
 		return
 	}

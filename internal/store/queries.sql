@@ -132,11 +132,17 @@ SELECT EXISTS (SELECT 1 FROM bills WHERE household_id = $1 AND id = $2 AND kind 
 -- name: DeleteTransaction :execrows
 DELETE FROM transactions WHERE household_id = $1 AND id = $2 AND ledger_slot IN (0, @viewer_slot::smallint);
 
+-- name: CountTransactions :one
+SELECT count(*) AS total, (count(*) FILTER (WHERE id = @id))::int > 0 AS has_id FROM transactions WHERE household_id = $1;
+
 -- name: InsertTransaction :exec
 INSERT INTO transactions (household_id, id, occurred_at, title, category, amount_pence,
     actor_slot, actor_name, ledger_slot, tag, split_percent, monogram)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 ON CONFLICT (household_id, id) DO NOTHING;
+
+-- name: SeatHasAccount :one
+SELECT EXISTS (SELECT 1 FROM members WHERE household_id = $1 AND slot = $2 AND user_id IS NOT NULL);
 
 -- name: SetContribution :exec
 UPDATE members SET contribution_pence = $3 WHERE household_id = $1 AND slot = $2;
@@ -198,6 +204,9 @@ DELETE FROM bills WHERE household_id = $1 AND id = $2 AND paid_from IN (0, @view
 
 -- name: ListTicks :many
 SELECT key FROM transfer_ticks WHERE household_id = $1 AND month = $2;
+
+-- name: CountTicks :one
+SELECT count(*) FROM transfer_ticks WHERE household_id = $1;
 
 -- name: TickTransfer :exec
 INSERT INTO transfer_ticks (household_id, month, key) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING;

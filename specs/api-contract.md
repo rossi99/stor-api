@@ -7,7 +7,7 @@ What the iOS app's `HTTPBackend` calls. The Swift models under `app/Stor/Models`
 - Money is a JSON number in major units. `Ledger` is `you`, `joint`, `partner`, `third` or `fourth`, relative to the signed-in user: the other members in household order. A household has 1 to 4 members, and only its members' ledgers are valid.
 - Authenticated requests send `Authorization: Bearer <token>`.
 - `429` means too many sign-in, sign-up, join, password reset or deletion attempts from one address (or joins from one account); wait and retry.
-- `401` means bad credentials or an expired token. `409` means the email already has an account on sign-up or Apple/Google sign-in, and a conflict elsewhere (see each endpoint). `403` means only the household's owner can do it. `404` on a write means the thing is missing or not yours. Anything else non-2xx shows a generic error.
+- `401` means bad credentials or an expired token. `409` means the email already has an account on sign-up or Apple/Google sign-in, and a conflict elsewhere (see each endpoint). `403` means only the household's owner, or that member, can do it. `404` on a write means the thing is missing or not yours. Anything else non-2xx shows a generic error.
 - Lists are always present, empty when there is nothing. `averageSharedOutgoings`, `emergencyFund` and `netWorth` are omitted or null until known. Other optional fields may be null or absent.
 
 ## Endpoints
@@ -64,6 +64,7 @@ What the iOS app's `HTTPBackend` calls. The Swift models under `app/Stor/Models`
 - `POST /goals` keeps the first version of an `id`, so a retry never undoes a later change. `target` must be above 0. `409` past 100 goals.
 - `PUT /goals/{id}` replaces the whole goal, `saved` included. It never creates one: `404` if the goal is gone.
 - `Goal.billId` is the savings pot (a bill of kind `saving`) that funds the goal, null or absent when there is none. While it is set, the goal's `monthly` is what that pot averages per month, whatever was sent, and `PUT /goals/{id}/monthly` is `409`. `400` if the bill isn't one of the household's savings pots; `409` if another goal already uses it. Deleting the bill, or changing its kind, returns `billId` to null and `monthly` to the last amount sent.
+- `POST /transactions` takes a joint spend, your own, or one for a member who has no account yet; `403` for a member who has. `400` for a date outside 2000 to 2099, or text over its limit (title 200 characters, category, tag and actor name 100, monogram 16). `409` past 20,000 in the household.
 - `DELETE /transactions/{id}` removes a joint spend or one of your own. `404` for anything else.
 - `PUT /household/size` takes 1 to 4, and is `403` unless you are the household's owner. Growing adds unnamed members; shrinking removes the last members and returns `409` if any of them has an account, spending or personal bills recorded.
 - `PUT /bills/{id}`: `paidFrom` is `joint` or `you`, so personal bills are only ever your own; `404` when the id is another member's personal bill. `409` when a joint bill would become personal (delete it and add a new one instead), or a new bill would pass the household's 500. Personal bills ignore `group`, `kind` and `category` (they come back as `""`, `bill`, `discretionary`). `months` is only allowed on a monthly bill.
