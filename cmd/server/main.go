@@ -22,7 +22,7 @@ func main() {
 		slog.Error("DATABASE_URL is not set")
 		os.Exit(1)
 	}
-	pool, err := pgxpool.New(ctx, database)
+	pool, err := openPool(ctx, database)
 	if err != nil {
 		slog.Error("database config", "err", err)
 		os.Exit(1)
@@ -61,6 +61,19 @@ func main() {
 		slog.Error("server stopped", "err", err)
 		os.Exit(1)
 	}
+}
+
+// openPool connects like pgxpool.New, but checks the database's certificate when the URL says sslmode=require.
+// On its own that encrypts without checking who answers, so someone in between could read every household.
+func openPool(ctx context.Context, database string) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(database)
+	if err != nil {
+		return nil, err
+	}
+	if t := cfg.ConnConfig.TLSConfig; t != nil && t.InsecureSkipVerify && len(cfg.ConnConfig.Fallbacks) == 0 {
+		t.InsecureSkipVerify, t.VerifyPeerCertificate, t.ServerName = false, nil, cfg.ConnConfig.Host
+	}
+	return pgxpool.NewWithConfig(ctx, cfg)
 }
 
 // newServer never closes a quiet connection: Vercel's proxy keeps connections open and pauses the

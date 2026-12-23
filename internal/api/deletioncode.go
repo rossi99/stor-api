@@ -96,7 +96,8 @@ func (s *Server) checkDeletionCode(ctx context.Context, userID pgtype.UUID, code
 			return err
 		}
 		if time.Now().After(saved.ExpiresAt.Time) || saved.Attempts >= deletionCodeMaxAttempts {
-			return q.DeleteDeletionCode(ctx, userID)
+			// The row stays until the nightly clear-up, so guessing out a code doesn't skip the wait for the next.
+			return nil
 		}
 		if subtle.ConstantTimeCompare(saved.CodeHash, hashDeletionCode(userID, code)) == 1 {
 			ok = true

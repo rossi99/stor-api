@@ -118,7 +118,16 @@ func New(pool *pgxpool.Pool, cfg Config) http.Handler {
 	mux.HandleFunc("DELETE /bills/{id}", s.authed(s.deleteBill))
 	mux.HandleFunc("GET /plan", s.authed(s.getPlan))
 	mux.HandleFunc("PUT /plan/transfers", s.authed(s.setTransfer))
-	return mux
+	return private(mux)
+}
+
+// private keeps responses out of every cache: they carry session tokens and household money, and a phone's
+// HTTP cache is an ordinary file on disk.
+func private(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
 }
 
 const maxMembers = 4
@@ -704,6 +713,18 @@ func (s *Server) household(w http.ResponseWriter, r *http.Request, v viewer) {
 
 // --- writes ---
 
+// maxTransactions keeps one household from storing without limit; it is over 13 a day for four years.
+const maxTransactions = 20_000
+
+// validYear bounds dates to ones that survive JSON, which can't carry a year past 9999.
+func validYear(t time.Time) bool {
+	year := t.UTC().Year()
+	return year >= 2000 && year < 2100
+}
+
+func validText(s string, limit int) bool { return s != "" && utf8.RuneCountInString(s) <= limit }
+
+// addTransaction records joint spending, the viewer's own, or that of a member who has no account to record it with.
 func (s *Server) addTransaction(w http.ResponseWriter, r *http.Request, v viewer) {
 	var t transaction
 	if !decode(w, r, &t) {
@@ -711,7 +732,8 @@ func (s *Server) addTransaction(w http.ResponseWriter, r *http.Request, v viewer
 	}
 	ledger, ledgerOK := v.slotFor(t.Ledger)
 	amount, amountOK := pence(t.Amount)
-	if t.ID == "" || len(t.ID) > 64 || t.Date.IsZero() || t.Title == "" || t.Category == "" || t.Monogram == "" ||
+	if t.ID == "" || len(t.ID) > 64 || !validYear(t.Date) || !validText(t.Title, 200) || !validText(t.Category, 100) ||
+		!validText(t.Monogram, 16) || utf8.RuneCountInString(t.Tag) > 100 || (t.ActorName != nil && utf8.RuneCountInString(*t.ActorName) > 100) ||
 		!ledgerOK || !amountOK || amount == 0 || (t.SplitPercent != nil && (*t.SplitPercent < 0 || *t.SplitPercent > 100)) {
 		fail(w, http.StatusBadRequest, "invalid transaction")
 		return
@@ -733,6 +755,26 @@ func (s *Server) addTransaction(w http.ResponseWriter, r *http.Request, v viewer
 	}
 	if t.SplitPercent != nil {
 		params.SplitPercent = pgtype.Int4{Int32: int32(*t.SplitPercent), Valid: true}
+	}
+	if ledger != 0 && ledger != v.slot {
+		taken, err := s.q.SeatHasAccount(r.Context(), store.SeatHasAccountParams{HouseholdID: v.household, Slot: ledger})
+		if err != nil {
+			internal(w, r, err)
+			return
+		}
+		if taken {
+			fail(w, http.StatusForbidden, "only that member can add their own spending")
+			return
+		}
+	}
+	existing, err := s.q.CountTransactions(r.Context(), store.CountTransactionsParams{HouseholdID: v.household, ID: t.ID})
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if !existing.HasID && existing.Total >= maxTransactions {
+		fail(w, http.StatusConflict, "too many transactions")
+		return
 	}
 	// A retried POST with the same id is a no-op, not a duplicate row.
 	if err := s.q.InsertTransaction(r.Context(), params); err != nil {
@@ -966,9 +1008,15 @@ func decode(w http.ResponseWriter, r *http.Request, dst any) bool {
 }
 
 func reply(w http.ResponseWriter, status int, body any) {
+	// Encoded first, so a value JSON can't carry is an error rather than an empty 200.
+	data, err := json.Marshal(body)
+	if err != nil {
+		slog.Error("encoding reply", "err", err)
+		status, data = http.StatusInternalServerError, []byte(`{"error":"internal error"}`)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(body)
+	w.Write(data)
 }
 
 func fail(w http.ResponseWriter, status int, msg string) {
