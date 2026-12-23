@@ -32,6 +32,8 @@ type Server struct {
 	q    *store.Queries
 	// attempts limits password and invite-code guesses per client address; joins, per account.
 	attempts, joins *limiter
+	// codes limits sign-up and reset codes per email or account, which bounds how many guesses anyone can buy.
+	codes *limiter
 	// providers verifies Apple and Google ID tokens, keyed by provider; one not configured is absent.
 	providers map[string]*verifier
 	apple     *appleRevoker
@@ -47,7 +49,7 @@ type Config struct {
 	GoogleClientID                         string
 	AppleBundleID, AppleTeamID, AppleKeyID string
 	AppleKey                               *ecdsa.PrivateKey
-	// Mail sends deletion codes. LogMail writes them to the log instead, for development only.
+	// Mail sends one-time codes. LogMail writes them to the log instead, for development only.
 	Mail    *SMTP
 	LogMail bool
 	// ClientIPHeader names the header the host's proxy sets to the caller's address. Leave it empty without
@@ -66,6 +68,7 @@ func New(pool *pgxpool.Pool, cfg Config) http.Handler {
 		clientIPHeader: cfg.ClientIPHeader, cronSecret: cfg.CronSecret, backups: cfg.Backups}
 	s.attempts = &limiter{q: s.q, name: "attempts", burst: 20, every: 30 * time.Second}
 	s.joins = &limiter{q: s.q, name: "joins", burst: 5, every: 10 * time.Minute}
+	s.codes = &limiter{q: s.q, name: "codes", burst: 5, every: time.Hour}
 	switch {
 	case cfg.mailer != nil:
 		s.mail = cfg.mailer
@@ -91,9 +94,12 @@ func New(pool *pgxpool.Pool, cfg Config) http.Handler {
 	mux.HandleFunc("GET /healthz/backup", s.backupHealth)
 	mux.HandleFunc("GET /internal/upkeep", s.upkeep)
 	mux.HandleFunc("POST /auth/sign-up", s.limited(s.signUp))
+	mux.HandleFunc("POST /auth/sign-up/code", s.limited(s.requestSignUpCode))
 	mux.HandleFunc("POST /auth/sign-in", s.limited(s.signIn))
 	mux.HandleFunc("POST /auth/provider", s.limited(s.providerSignIn))
 	mux.HandleFunc("POST /auth/email", s.limited(s.lookUpEmail))
+	mux.HandleFunc("POST /auth/password/code", s.limited(s.requestPasswordReset))
+	mux.HandleFunc("POST /auth/password", s.limited(s.resetPassword))
 	mux.HandleFunc("POST /auth/account/code", s.limited(s.authed(s.requestDeletionCode)))
 	mux.HandleFunc("DELETE /auth/account", s.limited(s.authed(s.deleteAccount)))
 	mux.HandleFunc("POST /auth/sign-out", s.signOut)
@@ -180,6 +186,12 @@ func (v viewer) ledgerFor(slot int16) string {
 
 type credentials struct{ Email, Password string }
 
+// codedCredentials also carry the code emailed to the address.
+type codedCredentials struct {
+	credentials
+	Code string
+}
+
 type authSession struct {
 	Email             string `json:"email"`
 	HasCompletedSetup bool   `json:"hasCompletedSetup"`
@@ -195,7 +207,7 @@ func (c *credentials) normalise() bool {
 }
 
 // lookUpEmail tells the app whether to ask for a password or a new one, or to send the user to Apple or Google.
-// It reveals only what sign-up's 409 already does, plus the sign-in method.
+// It reveals only what a sign-up code's 409 already does, plus the sign-in method.
 func (s *Server) lookUpEmail(w http.ResponseWriter, r *http.Request) {
 	var c credentials
 	if !decode(w, r, &c) {
@@ -216,12 +228,21 @@ func (s *Server) lookUpEmail(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) signUp(w http.ResponseWriter, r *http.Request) {
-	var c credentials
+	var c codedCredentials
 	if !decode(w, r, &c) {
 		return
 	}
-	if !c.normalise() || len(c.Password) < 8 || len(c.Password) > 256 {
+	if !c.normalise() || !validPassword(c.Password) {
 		fail(w, http.StatusBadRequest, "invalid email or password")
+		return
+	}
+	ok, err := s.checkSignUpCode(r.Context(), c.Email, c.Code)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if !ok {
+		fail(w, http.StatusUnauthorized, "invalid or expired code")
 		return
 	}
 	hash, err := hashPassword(c.Password)
@@ -297,7 +318,7 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 }
 
 // providerSignIn signs in with an Apple or Google ID token, creating the account on first use.
-// An email that already has an account gets 409: sign-up never verifies emails, so linking could hand someone else's account over.
+// An email that already has an account gets 409: two sign-in methods on one account would make either of them enough to take it over.
 func (s *Server) providerSignIn(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Provider string `json:"provider"`

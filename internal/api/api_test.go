@@ -39,8 +39,9 @@ func TestPence(t *testing.T) {
 }
 
 type client struct {
-	t   *testing.T
-	url string
+	t    *testing.T
+	url  string
+	pool *pgxpool.Pool
 }
 
 func (c client) do(method, path, token string, body any) (int, map[string]any) {
@@ -91,22 +92,36 @@ func setupWith(t *testing.T, cfg Config) (client, *pgxpool.Pool) {
 	if err := store.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `TRUNCATE users, households, rate_limits, backup_runs CASCADE`); err != nil {
+	if _, err := pool.Exec(ctx, `TRUNCATE users, households, rate_limits, backup_runs, sign_up_codes CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(New(pool, cfg))
 	t.Cleanup(srv.Close)
-	return client{t, srv.URL}, pool
+	return client{t, srv.URL, pool}, pool
 }
 
 func signUp(c client, email string) string {
-	return c.expect(201, "POST", "/auth/sign-up", "", map[string]string{"email": email, "password": "password-1"})["token"].(string)
+	c.t.Helper()
+	return c.expect(201, "POST", "/auth/sign-up", "", newAccount(c, email, "password-1"))["token"].(string)
+}
+
+// newAccount is a sign-up whose emailed code is already known.
+func newAccount(c client, email, password string) map[string]string {
+	c.t.Helper()
+	address := strings.ToLower(strings.TrimSpace(email))
+	_, err := c.pool.Exec(context.Background(), `INSERT INTO sign_up_codes (email, code_hash, expires_at)
+		VALUES ($1, $2, now() + interval '1 minute') ON CONFLICT (email) DO UPDATE SET code_hash = EXCLUDED.code_hash`,
+		address, hashSignUpCode(address, "12345678"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return map[string]string{"email": email, "password": password, "code": "12345678"}
 }
 
 func TestAuth(t *testing.T) {
 	c, pool := setup(t)
 	token := signUp(c, "Ana@Example.com")
-	c.expect(409, "POST", "/auth/sign-up", "", map[string]string{"email": "ana@example.com ", "password": "password-2"})
+	c.expect(409, "POST", "/auth/sign-up", "", newAccount(c, "ana@example.com ", "password-2"))
 	c.expect(400, "POST", "/auth/sign-up", "", map[string]string{"email": "sam@example.com", "password": "short"})
 	c.expect(401, "POST", "/auth/sign-in", "", map[string]string{"email": "ana@example.com", "password": "wrong-pass"})
 	c.expect(401, "POST", "/auth/sign-in", "", map[string]string{"email": "nobody@example.com", "password": "password-1"})

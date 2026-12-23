@@ -51,8 +51,14 @@ func (s *Server) requestDeletionCode(w http.ResponseWriter, r *http.Request, v v
 		internal(w, r, err)
 		return
 	}
+	s.emailCode(w, r, v.user, email, deletionEmail, 6)
+}
+
+// emailCode saves a fresh code of that many digits, replacing the account's earlier one, and emails it.
+// Password accounts use their one code to reset and Apple or Google accounts to delete, so the two never mix.
+func (s *Server) emailCode(w http.ResponseWriter, r *http.Request, userID pgtype.UUID, email string, about codeEmail, digits int) {
 	var sent time.Time
-	if old, err := s.q.GetDeletionCodeSentAt(r.Context(), v.user); err == nil {
+	if old, err := s.q.GetDeletionCodeSentAt(r.Context(), userID); err == nil {
 		sent = old.Time
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		internal(w, r, err)
@@ -62,18 +68,17 @@ func (s *Server) requestDeletionCode(w http.ResponseWriter, r *http.Request, v v
 		fail(w, http.StatusTooManyRequests, "a code was just sent, wait a minute")
 		return
 	}
-	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	code, err := newCode(digits)
 	if err != nil {
 		internal(w, r, err)
 		return
 	}
-	code := fmt.Sprintf("%06d", n.Int64())
 	err = s.q.SaveDeletionCode(r.Context(), store.SaveDeletionCodeParams{
-		UserID: v.user, CodeHash: hashDeletionCode(v.user, code),
+		UserID: userID, CodeHash: hashDeletionCode(userID, code),
 		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(deletionCodeTTL), Valid: true},
 	})
 	if err == nil {
-		err = s.mail.sendDeletionCode(r.Context(), v.user, email, code)
+		err = s.mail.sendCode(r.Context(), userID, email, about, code)
 	}
 	if err != nil {
 		internal(w, r, err)
@@ -82,8 +87,17 @@ func (s *Server) requestDeletionCode(w http.ResponseWriter, r *http.Request, v v
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func newCode(digits int) (string, error) {
+	limit := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(digits)), nil)
+	n, err := rand.Int(rand.Reader, limit)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%0*d", digits, n.Int64()), nil
+}
+
 // checkDeletionCode reports whether code is the account's live code. A wrong guess uses one of five attempts,
-// and the code is spent by the fifth wrong guess, by expiry, or by the deletion it authorises.
+// and the code is spent by the fifth wrong guess, by expiry, or by the deletion or password reset it authorises.
 func (s *Server) checkDeletionCode(ctx context.Context, userID pgtype.UUID, code string) (bool, error) {
 	ok := false
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {

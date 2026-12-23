@@ -14,6 +14,8 @@ import (
 // OWASP 2023 minimum for PBKDF2-HMAC-SHA256.
 const pbkdf2Iterations = 600_000
 
+func validPassword(password string) bool { return len(password) >= 8 && len(password) <= 256 }
+
 func hashPassword(password string) (string, error) {
 	salt := make([]byte, 16)
 	rand.Read(salt)

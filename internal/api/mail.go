@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -13,16 +14,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// mailer sends the one-time deletion code to the account's email address.
+// codeEmail is the wording around an emailed one-time code.
+type codeEmail struct{ subject, purpose, warning string }
+
+var (
+	deletionEmail = codeEmail{"Your Stór deletion code", "delete your Stór account",
+		"If this wasn't you, ignore this email and check who can use your Apple or Google account."}
+	signUpEmail = codeEmail{"Your Stór sign-up code", "finish signing up to Stór",
+		"If this wasn't you, ignore this email and never share the code. No account has been made."}
+	resetEmail = codeEmail{"Your Stór password code", "choose a new Stór password",
+		"If this wasn't you, ignore this email and never share the code. Your password hasn't changed."}
+)
+
+// mailer sends a one-time code to the account's email address.
 type mailer interface {
-	sendDeletionCode(ctx context.Context, userID pgtype.UUID, email, code string) error
+	sendCode(ctx context.Context, userID pgtype.UUID, email string, about codeEmail, code string) error
 }
 
 // logMailer writes the code to the log so the flow can be tried locally. It is only used when asked for.
 type logMailer struct{}
 
-func (logMailer) sendDeletionCode(_ context.Context, userID pgtype.UUID, _ string, code string) error {
-	slog.Info("deletion code (dev mailer)", "user", fmt.Sprintf("%x", userID.Bytes), "code", code)
+func (logMailer) sendCode(_ context.Context, userID pgtype.UUID, _ string, about codeEmail, code string) error {
+	slog.Info("emailed code (dev mailer)", "subject", about.subject, "user", fmt.Sprintf("%x", userID.Bytes), "code", code)
 	return nil
 }
 
@@ -33,7 +46,7 @@ type SMTP struct {
 	tls *tls.Config
 }
 
-func (m SMTP) sendDeletionCode(ctx context.Context, _ pgtype.UUID, email, code string) error {
+func (m SMTP) sendCode(ctx context.Context, _ pgtype.UUID, email string, about codeEmail, code string) error {
 	host, _, err := net.SplitHostPort(m.Addr)
 	if err != nil {
 		return fmt.Errorf("smtp address: %w", err)
@@ -77,11 +90,11 @@ func (m SMTP) sendDeletionCode(ctx context.Context, _ pgtype.UUID, email, code s
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: =?utf-8?q?Your_St=C3=B3r_deletion_code?=\r\nDate: %s\r\n"+
+	_, err = fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\n"+
 		"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"+
-		"Your code to delete your Stór account is %s\r\n\r\nIt expires in 10 minutes.\r\n\r\n"+
-		"If this wasn't you, ignore this email and check who can use your Apple or Google account.\r\n",
-		from, &mail.Address{Address: email}, time.Now().UTC().Format(time.RFC1123Z), code)
+		"Your code to %s is %s\r\n\r\nIt expires in 10 minutes.\r\n\r\n%s\r\n",
+		from, &mail.Address{Address: email}, mime.QEncoding.Encode("utf-8", about.subject), time.Now().UTC().Format(time.RFC1123Z),
+		about.purpose, code, about.warning)
 	if err != nil {
 		return err
 	}

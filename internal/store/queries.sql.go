@@ -254,6 +254,15 @@ func (q *Queries) DeleteBill(ctx context.Context, arg DeleteBillParams) (int64, 
 	return result.RowsAffected(), nil
 }
 
+const deleteDeletionCode = `-- name: DeleteDeletionCode :exec
+DELETE FROM deletion_codes WHERE user_id = $1
+`
+
+func (q *Queries) DeleteDeletionCode(ctx context.Context, userID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteDeletionCode, userID)
+	return err
+}
+
 const deleteExpiredDeletionCodes = `-- name: DeleteExpiredDeletionCodes :exec
 DELETE FROM deletion_codes WHERE expires_at < now()
 `
@@ -278,6 +287,15 @@ DELETE FROM sessions WHERE expires_at < now()
 
 func (q *Queries) DeleteExpiredSessions(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, deleteExpiredSessions)
+	return err
+}
+
+const deleteExpiredSignUpCodes = `-- name: DeleteExpiredSignUpCodes :exec
+DELETE FROM sign_up_codes WHERE expires_at < now()
+`
+
+func (q *Queries) DeleteExpiredSignUpCodes(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteExpiredSignUpCodes)
 	return err
 }
 
@@ -400,6 +418,15 @@ DELETE FROM users WHERE id = $1
 
 func (q *Queries) DeleteUser(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, deleteUser, id)
+	return err
+}
+
+const deleteUserSessions = `-- name: DeleteUserSessions :exec
+DELETE FROM sessions WHERE user_id = $1
+`
+
+func (q *Queries) DeleteUserSessions(ctx context.Context, userID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteUserSessions, userID)
 	return err
 }
 
@@ -1172,6 +1199,33 @@ func (q *Queries) SaveDeletionCode(ctx context.Context, arg SaveDeletionCodePara
 	return err
 }
 
+const saveSignUpCode = `-- name: SaveSignUpCode :execrows
+INSERT INTO sign_up_codes AS c (email, code_hash, expires_at) VALUES ($1, $2, $3)
+ON CONFLICT (email) DO UPDATE SET code_hash = EXCLUDED.code_hash, expires_at = EXCLUDED.expires_at, attempts = 0, sent_at = now()
+WHERE c.sent_at <= now() - make_interval(secs => $4::float8)
+`
+
+type SaveSignUpCodeParams struct {
+	Email        string
+	CodeHash     []byte
+	ExpiresAt    pgtype.Timestamptz
+	CooldownSecs float64
+}
+
+// No row when the last code went out within the cooldown.
+func (q *Queries) SaveSignUpCode(ctx context.Context, arg SaveSignUpCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, saveSignUpCode,
+		arg.Email,
+		arg.CodeHash,
+		arg.ExpiresAt,
+		arg.CooldownSecs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const seatHasAccount = `-- name: SeatHasAccount :one
 SELECT EXISTS (SELECT 1 FROM members WHERE household_id = $1 AND slot = $2 AND user_id IS NOT NULL)
 `
@@ -1266,6 +1320,20 @@ func (q *Queries) SetMemberProfile(ctx context.Context, arg SetMemberProfilePara
 		arg.Name,
 		arg.NetPayPence,
 	)
+	return err
+}
+
+const setPassword = `-- name: SetPassword :exec
+UPDATE users SET password_hash = $2 WHERE id = $1
+`
+
+type SetPasswordParams struct {
+	ID           pgtype.UUID
+	PasswordHash pgtype.Text
+}
+
+func (q *Queries) SetPassword(ctx context.Context, arg SetPasswordParams) error {
+	_, err := q.db.Exec(ctx, setPassword, arg.ID, arg.PasswordHash)
 	return err
 }
 
@@ -1366,6 +1434,23 @@ type TickTransferParams struct {
 func (q *Queries) TickTransfer(ctx context.Context, arg TickTransferParams) error {
 	_, err := q.db.Exec(ctx, tickTransfer, arg.HouseholdID, arg.Month, arg.Key)
 	return err
+}
+
+const trySignUpCode = `-- name: TrySignUpCode :one
+UPDATE sign_up_codes SET attempts = attempts + 1
+WHERE email = $1 AND expires_at > now() AND attempts < $2::int RETURNING code_hash
+`
+
+type TrySignUpCodeParams struct {
+	Email       string
+	MaxAttempts int32
+}
+
+func (q *Queries) TrySignUpCode(ctx context.Context, arg TrySignUpCodeParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, trySignUpCode, arg.Email, arg.MaxAttempts)
+	var code_hash []byte
+	err := row.Scan(&code_hash)
+	return code_hash, err
 }
 
 const untickTransfer = `-- name: UntickTransfer :exec
