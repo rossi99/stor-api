@@ -260,7 +260,7 @@ type captureMailer struct {
 	email, code string
 }
 
-func (m *captureMailer) sendDeletionCode(_ context.Context, _ pgtype.UUID, email, code string) error {
+func (m *captureMailer) sendCode(_ context.Context, _ pgtype.UUID, email string, _ codeEmail, code string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.email, m.code = email, code

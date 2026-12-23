@@ -380,6 +380,15 @@ func (q *Queries) DeleteUser(ctx context.Context, id pgtype.UUID) error {
 	return err
 }
 
+const deleteUserSessions = `-- name: DeleteUserSessions :exec
+DELETE FROM sessions WHERE user_id = $1
+`
+
+func (q *Queries) DeleteUserSessions(ctx context.Context, userID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteUserSessions, userID)
+	return err
+}
+
 const forgetActorName = `-- name: ForgetActorName :exec
 UPDATE transactions SET actor_name = NULL WHERE household_id = $1 AND actor_slot = $2::smallint
 `
@@ -1227,6 +1236,20 @@ func (q *Queries) SetMemberProfile(ctx context.Context, arg SetMemberProfilePara
 		arg.Name,
 		arg.NetPayPence,
 	)
+	return err
+}
+
+const setPassword = `-- name: SetPassword :exec
+UPDATE users SET password_hash = $2 WHERE id = $1
+`
+
+type SetPasswordParams struct {
+	ID           pgtype.UUID
+	PasswordHash pgtype.Text
+}
+
+func (q *Queries) SetPassword(ctx context.Context, arg SetPasswordParams) error {
+	_, err := q.db.Exec(ctx, setPassword, arg.ID, arg.PasswordHash)
 	return err
 }
 

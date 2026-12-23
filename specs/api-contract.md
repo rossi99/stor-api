@@ -6,7 +6,7 @@ What the iOS app's `HTTPBackend` calls. The Swift models under `app/Stor/Models`
 - Dates are ISO 8601 with a timezone and no fractional seconds. Date-only values are sent as 12:00:00Z so the device shows the right day in any timezone. Budget months are `"YYYY-MM"`.
 - Money is a JSON number in major units. `Ledger` is `you`, `joint`, `partner`, `third` or `fourth`, relative to the signed-in user: the other members in household order. A household has 1 to 4 members, and only its members' ledgers are valid.
 - Authenticated requests send `Authorization: Bearer <token>`.
-- `429` means too many sign-in, sign-up, join or deletion attempts from one address (or joins from one account); wait and retry.
+- `429` means too many sign-in, sign-up, join, password reset or deletion attempts from one address (or joins from one account); wait and retry.
 - `401` means bad credentials or an expired token. `409` means the email already has an account on sign-up or Apple/Google sign-in, and a conflict elsewhere (see each endpoint). `403` means only the household's owner can do it. `404` on a write means the thing is missing or not yours. Anything else non-2xx shows a generic error.
 - Lists are always present, empty when there is nothing. `averageSharedOutgoings`, `emergencyFund` and `netWorth` are omitted or null until known. Other optional fields may be null or absent.
 
@@ -18,6 +18,8 @@ What the iOS app's `HTTPBackend` calls. The Swift models under `app/Stor/Models`
 | POST | `/auth/sign-up` | `{email, password}` | `AuthSession` |
 | POST | `/auth/provider` | `{provider, idToken}` | 200 or 201 `AuthSession` |
 | POST | `/auth/email` | `{email}` | `{method}` |
+| POST | `/auth/password/code` | `{email}` | 204 |
+| POST | `/auth/password` | `{email, code, password}` | `AuthSession` |
 | POST | `/auth/sign-out` | | 204 |
 | GET | `/auth/session` | | `AuthSession` without `token` |
 | POST | `/auth/account/code` | | 204 |
@@ -47,6 +49,8 @@ What the iOS app's `HTTPBackend` calls. The Swift models under `app/Stor/Models`
 
 - `POST /auth/sign-out` revokes the bearer token (only that device's). The app forgets the token before calling it, so a failed revoke leaves the token valid until it expires.
 - `POST /auth/email` tells the app what to ask for next: `method` is `none` for an email with no account (ask for a new password), else `password`, `apple` or `google`. `400` for an invalid email. Rate-limited like sign-in.
+- `POST /auth/password/code` (signed out) emails a new 8-digit code to a password account, replacing any earlier one. It works once, expires after 10 minutes and is spent by the fifth wrong guess. An email with no account, or an Apple or Google one, also gets 204 but no email. `400` for an invalid email, `429` within a minute of the last code or past 5 codes (one more is allowed each hour), `503` while the API has no mail server set.
+- `POST /auth/password` sets a new password (8 to 256 bytes, else `400`) with that code, ends every session the account had and returns a new one. `401` if the code is wrong, expired or already used.
 - `POST /auth/account/code` (signed in) emails a new 6-digit code to an Apple or Google account, replacing any earlier one. It works once, expires after 10 minutes and is spent by the fifth wrong guess. `400` for a password account, `429` within a minute of the last code. `503` while the API has no mail server set.
 - `POST /auth/provider` takes `provider` `apple` or `google` and the ID token from that provider's sign-in. A known Apple or Google account gets 200. A new one gets 201 with a new household, like sign-up. `409` when the token's email already belongs to any account, because accounts are never linked. `400` for a provider the server has not configured, or a token without a verified email. `401` for a token that does not verify.
 - `DELETE /auth/account` re-checks the password (`401` if wrong). An Apple or Google account sends instead the 6-digit `code` emailed to its address by `POST /auth/account/code` (`401` if wrong, expired or already used). For the household's only account it deletes the whole household; otherwise it deletes that member's personal bills and personal-ledger spending, removes their name from joint spending, clears their name, pay and contribution, and frees the seat. If they owned the household, ownership passes to the first remaining member with an account, any unused invite stops working, and this month's payday ticks reset. Every session for the account ends.

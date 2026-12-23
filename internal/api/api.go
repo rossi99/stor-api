@@ -32,6 +32,8 @@ type Server struct {
 	q    *store.Queries
 	// attempts limits password and invite-code guesses per client address; joins, per account.
 	attempts, joins *limiter
+	// resets limits password reset codes per account, which bounds how many guesses anyone can buy.
+	resets *limiter
 	// providers verifies Apple and Google ID tokens, keyed by provider; one not configured is absent.
 	providers map[string]*verifier
 	apple     *appleRevoker
@@ -47,7 +49,7 @@ type Config struct {
 	GoogleClientID                         string
 	AppleBundleID, AppleTeamID, AppleKeyID string
 	AppleKey                               *ecdsa.PrivateKey
-	// Mail sends deletion codes. LogMail writes them to the log instead, for development only.
+	// Mail sends one-time codes. LogMail writes them to the log instead, for development only.
 	Mail    *SMTP
 	LogMail bool
 	// ClientIPHeader names the header the host's proxy sets to the caller's address. Leave it empty without
@@ -66,6 +68,7 @@ func New(pool *pgxpool.Pool, cfg Config) http.Handler {
 		clientIPHeader: cfg.ClientIPHeader, cronSecret: cfg.CronSecret, backups: cfg.Backups}
 	s.attempts = &limiter{q: s.q, name: "attempts", burst: 20, every: 30 * time.Second}
 	s.joins = &limiter{q: s.q, name: "joins", burst: 5, every: 10 * time.Minute}
+	s.resets = &limiter{q: s.q, name: "resets", burst: 5, every: time.Hour}
 	switch {
 	case cfg.mailer != nil:
 		s.mail = cfg.mailer
@@ -94,6 +97,8 @@ func New(pool *pgxpool.Pool, cfg Config) http.Handler {
 	mux.HandleFunc("POST /auth/sign-in", s.limited(s.signIn))
 	mux.HandleFunc("POST /auth/provider", s.limited(s.providerSignIn))
 	mux.HandleFunc("POST /auth/email", s.limited(s.lookUpEmail))
+	mux.HandleFunc("POST /auth/password/code", s.limited(s.requestPasswordReset))
+	mux.HandleFunc("POST /auth/password", s.limited(s.resetPassword))
 	mux.HandleFunc("POST /auth/account/code", s.limited(s.authed(s.requestDeletionCode)))
 	mux.HandleFunc("DELETE /auth/account", s.limited(s.authed(s.deleteAccount)))
 	mux.HandleFunc("POST /auth/sign-out", s.signOut)
@@ -211,7 +216,7 @@ func (s *Server) signUp(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &c) {
 		return
 	}
-	if !c.normalise() || len(c.Password) < 8 || len(c.Password) > 256 {
+	if !c.normalise() || !validPassword(c.Password) {
 		fail(w, http.StatusBadRequest, "invalid email or password")
 		return
 	}

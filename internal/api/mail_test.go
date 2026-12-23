@@ -78,11 +78,11 @@ func smtpServer(t *testing.T, startTLS bool) (string, *tls.Config, <-chan string
 func TestSMTPSendsTheCode(t *testing.T) {
 	addr, conf, got := smtpServer(t, true)
 	m := SMTP{Addr: addr, User: "u", Password: "p", From: "Stór <hello@example.com>", tls: conf}
-	if err := m.sendDeletionCode(context.Background(), pgtype.UUID{}, "ana@example.com", "012345"); err != nil {
+	if err := m.sendCode(context.Background(), pgtype.UUID{}, "ana@example.com", resetEmail, "012345"); err != nil {
 		t.Fatal(err)
 	}
 	log := <-got
-	for _, want := range []string{"MAIL FROM:<hello@example.com>", "RCPT TO:<ana@example.com>", "To: <ana@example.com>", "is 012345"} {
+	for _, want := range []string{"MAIL FROM:<hello@example.com>", "RCPT TO:<ana@example.com>", "To: <ana@example.com>", "password is 012345", "Subject: =?utf-8?q?Your_St=C3=B3r_password_code?="} {
 		if !strings.Contains(log, want) {
 			t.Errorf("missing %q in:\n%s", want, log)
 		}
@@ -92,7 +92,7 @@ func TestSMTPSendsTheCode(t *testing.T) {
 func TestSMTPNeverSendsWithoutTLS(t *testing.T) {
 	addr, conf, got := smtpServer(t, false)
 	m := SMTP{Addr: addr, User: "u", Password: "secret", From: "hello@example.com", tls: conf}
-	if err := m.sendDeletionCode(context.Background(), pgtype.UUID{}, "ana@example.com", "012345"); err == nil {
+	if err := m.sendCode(context.Background(), pgtype.UUID{}, "ana@example.com", resetEmail, "012345"); err == nil {
 		t.Fatal("sent without TLS")
 	}
 	if log := <-got; strings.Contains(log, "AUTH") || strings.Contains(log, "012345") {

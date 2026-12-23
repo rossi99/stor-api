@@ -227,6 +227,12 @@ UPDATE deletion_codes SET attempts = attempts + 1 WHERE user_id = $1;
 -- name: DeleteDeletionCode :exec
 DELETE FROM deletion_codes WHERE user_id = $1;
 
+-- name: SetPassword :exec
+UPDATE users SET password_hash = $2 WHERE id = $1;
+
+-- name: DeleteUserSessions :exec
+DELETE FROM sessions WHERE user_id = $1;
+
 -- name: DeleteUser :exec
 DELETE FROM users WHERE id = $1;
 
