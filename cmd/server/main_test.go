@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"net"
 	"net/http"
@@ -76,4 +77,23 @@ func TestStalledBodyIsCutOff(t *testing.T) {
 			t.Fatalf("status %d after %v", got, waited)
 		}
 	})
+}
+
+func TestDatabaseCertificateIsChecked(t *testing.T) {
+	for url, checked := range map[string]bool{
+		"postgres://u:p@db.example.com/stor?sslmode=require":                         true,
+		"postgres://u:p@db.example.com/stor?sslmode=require&channel_binding=require": true,
+		"postgres://u:p@db.example.com/stor?sslmode=verify-full":                     true,
+		"postgres://u:p@localhost/stor?sslmode=disable":                              false,
+	} {
+		pool, err := openPool(context.Background(), url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tls := pool.Config().ConnConfig.TLSConfig
+		if got := tls != nil && !tls.InsecureSkipVerify && tls.ServerName == "db.example.com"; got != checked {
+			t.Errorf("%s: checked = %v", url, got)
+		}
+		pool.Close()
+	}
 }

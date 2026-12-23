@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Finds newly published vulnerabilities in code that hasn't changed.
+  schedule:
+    - cron: "23 7 * * 1"
 
 permissions:
   contents: read
@@ -28,8 +31,8 @@ jobs:
     env:
       TEST_DATABASE_URL: postgres://stor:stor_dev_password@localhost:5432/stor_test?sslmode=disable
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Formatting
@@ -39,7 +42,9 @@ jobs:
       - run: go test -race -count=1 ./...
       - name: Generated queries are up to date
         run: |
-          curl -fsSL https://github.com/sqlc-dev/sqlc/releases/download/v1.31.1/sqlc_1.31.1_linux_amd64.tar.gz | tar xz -C "$RUNNER_TEMP" sqlc
+          curl -fsSL -o "$RUNNER_TEMP/sqlc.tar.gz" https://github.com/sqlc-dev/sqlc/releases/download/v1.31.1/sqlc_1.31.1_linux_amd64.tar.gz
+          echo "497ae4fcdfa64c5b0c311ffe4c2bd991e43991e82e5367792ed78bc2dca27354  $RUNNER_TEMP/sqlc.tar.gz" | sha256sum --check
+          tar xzf "$RUNNER_TEMP/sqlc.tar.gz" -C "$RUNNER_TEMP" sqlc
           "$RUNNER_TEMP/sqlc" diff
       - name: Known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
