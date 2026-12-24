@@ -47,6 +47,11 @@ type SMTP struct {
 }
 
 func (m SMTP) sendCode(ctx context.Context, _ pgtype.UUID, email string, about codeEmail, code string) error {
+	return m.send(ctx, email, about.subject, fmt.Sprintf("Your code to %s is %s\r\n\r\nIt expires in 10 minutes.\r\n\r\n%s",
+		about.purpose, code, about.warning))
+}
+
+func (m SMTP) send(ctx context.Context, email, subject, text string) error {
 	host, _, err := net.SplitHostPort(m.Addr)
 	if err != nil {
 		return fmt.Errorf("smtp address: %w", err)
@@ -91,10 +96,8 @@ func (m SMTP) sendCode(ctx context.Context, _ pgtype.UUID, email string, about c
 		return err
 	}
 	_, err = fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\n"+
-		"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"+
-		"Your code to %s is %s\r\n\r\nIt expires in 10 minutes.\r\n\r\n%s\r\n",
-		from, &mail.Address{Address: email}, mime.QEncoding.Encode("utf-8", about.subject), time.Now().UTC().Format(time.RFC1123Z),
-		about.purpose, code, about.warning)
+		"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s\r\n",
+		from, &mail.Address{Address: email}, mime.QEncoding.Encode("utf-8", subject), time.Now().UTC().Format(time.RFC1123Z), text)
 	if err != nil {
 		return err
 	}

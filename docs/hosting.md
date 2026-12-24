@@ -26,6 +26,7 @@ Set these for the **Production** environment only.
 | `BLOB_READ_WRITE_TOKEN` | Set by Vercel when the private store is connected |
 | `GOOGLE_CLIENT_ID` | The app's iOS client ID |
 | `SMTP_ADDR`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Any mail provider, port 587 (see Email). Without them, email sign-up, password reset and deletion codes answer 503 |
+| `ALERT_EMAIL` | Who to email when backups fail or stop. Needs the mail settings above |
 
 Never set `LOG_MAIL` here: it writes one-time codes to the log.
 
@@ -42,7 +43,7 @@ Signing up by email, resetting a password and deleting an Apple or Google accoun
 
 - Neon can rewind the last 6 hours.
 - Every night between 03:00 and 04:00 UTC, `/internal/upkeep` saves a copy of the data to the private Blob store, where it is deleted after 30 days. Someone who deletes their account stays in those copies until then.
-- `/healthz/backup` answers 503 when there has been no backup for 50 hours. A GitHub check (`backup.yml`), due four times a day, fails when it does.
+- `/healthz/backup` answers 503 when there has been no backup for 50 hours. `ALERT_EMAIL` is emailed when the nightly backup fails, and when someone opens the app and there has been no backup for 50 hours. The GitHub check (`backup.yml`) is only a spare: as of 24 December 2026 GitHub had never started it on its schedule.
 
 To restore, download the newest file under `backups/` in the Vercel dashboard, make an empty Neon database, then:
 
