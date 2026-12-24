@@ -42,7 +42,7 @@ Signing up by email, resetting a password and deleting an Apple or Google accoun
 
 - Neon can rewind the last 6 hours.
 - Every night between 03:00 and 04:00 UTC, `/internal/upkeep` saves a copy of the data to the private Blob store, where it is deleted after 30 days. Someone who deletes their account stays in those copies until then.
-- `/healthz/backup` answers 503 when there has been no backup for 50 hours. A daily GitHub check (`backup.yml`) fails when it does.
+- `/healthz/backup` answers 503 when there has been no backup for 50 hours. A GitHub check (`backup.yml`), due four times a day, fails when it does.
 
 To restore, download the newest file under `backups/` in the Vercel dashboard, make an empty Neon database, then:
 
