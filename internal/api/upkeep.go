@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"log/slog"
 	"net/http"
 
 	"rossi99/stor/internal/backup"
@@ -17,6 +18,9 @@ func (s *Server) upkeep(w http.ResponseWriter, r *http.Request) {
 	}
 	// Clearing up still runs when the backup fails, and the failure is still reported.
 	backupErr := s.backUp(r.Context())
+	if backupErr != nil {
+		s.warnAboutBackups(r.Context(), "Last night's backup failed: "+backupErr.Error())
+	}
 	for _, clear := range []func(context.Context) error{
 		s.q.DeleteStaleRateLimits, s.q.DeleteExpiredSessions, s.q.DeleteExpiredInvites, s.q.DeleteExpiredDeletionCodes,
 		s.q.DeleteExpiredSignUpCodes,
@@ -56,4 +60,35 @@ func (s *Server) backupHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// watchingBackups checks for missed backups when someone opens the app, because the nightly job can't
+// report that it never started. The check runs after the response is written.
+func (s *Server) watchingBackups(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		next(w, r)
+		if s.alert == nil {
+			return
+		}
+		ok, err := s.q.BackedUpRecently(r.Context())
+		if err != nil {
+			slog.Error("backup check", "err", err)
+		} else if !ok {
+			s.warnAboutBackups(r.Context(), "There has been no backup for over two days.")
+		}
+	}
+}
+
+// warnAboutBackups emails whoever runs the server, at most every 12 hours.
+func (s *Server) warnAboutBackups(ctx context.Context, problem string) {
+	if s.alert == nil {
+		return
+	}
+	ok, err := s.alerts.allow(ctx, "backups")
+	if err == nil && ok {
+		err = s.alert(ctx, "Stór backups need attention", problem+"\r\n\r\nThe steps are in docs/hosting.md.")
+	}
+	if err != nil {
+		slog.Error("backup warning not sent", "err", err)
+	}
 }

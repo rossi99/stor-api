@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"rossi99/stor/internal/backup"
@@ -55,4 +57,41 @@ func TestUpkeepIsOffWithoutASecret(t *testing.T) {
 	c, _ := setup(t)
 	c.expect(401, "GET", "/internal/upkeep", "", nil)
 	c.expect(401, "GET", "/internal/upkeep", " ", nil)
+}
+
+func TestBackupProblemsAreEmailedOnce(t *testing.T) {
+	var sent []string
+	blob := httptest.NewServer(http.NotFoundHandler())
+	defer blob.Close()
+	c, pool := setupWith(t, Config{CronSecret: "night", Backups: backup.Blob{Token: "vercel_blob_rw_store1_x", URL: blob.URL},
+		alert: func(_ context.Context, _, text string) error {
+			sent = append(sent, text)
+			return errors.New("a mail failure must not reach the app")
+		}})
+	run := func(query string) {
+		t.Helper()
+		if _, err := pool.Exec(context.Background(), query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	token := signUp(c, "ana@example.com")
+	run(`INSERT INTO backup_runs (bytes) VALUES (1)`)
+	c.expect(200, "GET", "/household", token, nil)
+	if len(sent) != 0 {
+		t.Fatalf("warned with a recent backup: %q", sent)
+	}
+
+	c.expect(500, "GET", "/internal/upkeep", "night", nil)
+	run(`UPDATE backup_runs SET finished_at = now() - interval '51 hours'`)
+	c.expect(200, "GET", "/household", token, nil)
+	if len(sent) != 1 || !strings.Contains(sent[0], "backup failed") {
+		t.Fatalf("want one warning about the failed backup, got %q", sent)
+	}
+
+	run(`UPDATE rate_limits SET full_at = now() WHERE key = 'alerts:backups'`)
+	c.expect(200, "GET", "/household", token, nil)
+	c.expect(200, "GET", "/household", token, nil)
+	if len(sent) != 2 || !strings.Contains(sent[1], "no backup for over two days") {
+		t.Fatalf("want one warning about missed backups, got %q", sent)
+	}
 }

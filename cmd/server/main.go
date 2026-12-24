@@ -40,6 +40,7 @@ func main() {
 		CronSecret:     os.Getenv("CRON_SECRET"),
 		Backups:        backup.Blob{Token: os.Getenv("BLOB_READ_WRITE_TOKEN")},
 		LogMail:        os.Getenv("LOG_MAIL") == "1",
+		AlertEmail:     os.Getenv("ALERT_EMAIL"),
 	}
 	if smtp := os.Getenv("SMTP_ADDR"); smtp != "" {
 		cfg.Mail = &api.SMTP{Addr: smtp, User: os.Getenv("SMTP_USER"), Password: os.Getenv("SMTP_PASSWORD"), From: os.Getenv("SMTP_FROM")}

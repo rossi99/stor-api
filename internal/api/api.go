@@ -38,7 +38,10 @@ type Server struct {
 	providers map[string]*verifier
 	apple     *appleRevoker
 	// mail is nil when there is no way to send email.
-	mail           mailer
+	mail mailer
+	// alert emails whoever runs the server, limited by alerts. It is nil when there is nobody to email.
+	alert          func(ctx context.Context, subject, text string) error
+	alerts         *limiter
 	clientIPHeader string
 	cronSecret     string
 	backups        backup.Blob
@@ -52,6 +55,8 @@ type Config struct {
 	// Mail sends one-time codes. LogMail writes them to the log instead, for development only.
 	Mail    *SMTP
 	LogMail bool
+	// AlertEmail is told, through Mail, when backups fail or stop.
+	AlertEmail string
 	// ClientIPHeader names the header the host's proxy sets to the caller's address. Leave it empty without
 	// a proxy: a caller could set the header themselves and dodge the rate limits.
 	ClientIPHeader string
@@ -61,6 +66,7 @@ type Config struct {
 	// Tests point these at a fake provider and capture emailed codes.
 	googleKeysURL, appleURL string
 	mailer                  mailer
+	alert                   func(ctx context.Context, subject, text string) error
 }
 
 func New(pool *pgxpool.Pool, cfg Config) http.Handler {
@@ -69,6 +75,13 @@ func New(pool *pgxpool.Pool, cfg Config) http.Handler {
 	s.attempts = &limiter{q: s.q, name: "attempts", burst: 20, every: 30 * time.Second}
 	s.joins = &limiter{q: s.q, name: "joins", burst: 5, every: 10 * time.Minute}
 	s.codes = &limiter{q: s.q, name: "codes", burst: 5, every: time.Hour}
+	s.alerts = &limiter{q: s.q, name: "alerts", burst: 1, every: 12 * time.Hour}
+	s.alert = cfg.alert
+	if cfg.Mail != nil && cfg.AlertEmail != "" {
+		s.alert = func(ctx context.Context, subject, text string) error {
+			return cfg.Mail.send(ctx, cfg.AlertEmail, subject, text)
+		}
+	}
 	switch {
 	case cfg.mailer != nil:
 		s.mail = cfg.mailer
@@ -104,7 +117,7 @@ func New(pool *pgxpool.Pool, cfg Config) http.Handler {
 	mux.HandleFunc("DELETE /auth/account", s.limited(s.authed(s.deleteAccount)))
 	mux.HandleFunc("POST /auth/sign-out", s.signOut)
 	mux.HandleFunc("GET /auth/session", s.session)
-	mux.HandleFunc("GET /household", s.authed(s.household))
+	mux.HandleFunc("GET /household", s.watchingBackups(s.authed(s.household)))
 	mux.HandleFunc("POST /transactions", s.authed(s.addTransaction))
 	mux.HandleFunc("DELETE /transactions/{id}", s.authed(s.deleteTransaction))
 	mux.HandleFunc("PUT /household/contributions", s.authed(s.setContributions))
